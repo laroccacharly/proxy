@@ -1,5 +1,6 @@
 // `bun run pack:client`, the deploy's build step: packs proxy-client, with the PROXY_URL it is deployed for built in, into
 // dist/assets/client, which the Worker serves. Consumers install it from there and need no PROXY_URL of their own.
+// PROXY_URL comes from the environment only, which `bun run deploy` sets to the URL it deploys to, so the two never differ.
 
 import { cp, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -36,7 +37,7 @@ const main = Effect.gen(function* main() {
   const url = Redacted.value(yield* ProxyUrl.resolve)
   yield* packClient(url, assetsDir)
   yield* Effect.log(`proxy-client packed into ${assetsDir}, for ${url}`)
-}).pipe(Effect.provide(Credentials.layer(Credentials.defaultKeyring())))
+}).pipe(Effect.provide(Credentials.envOnlyLayer))
 
 if (import.meta.main) {
   BunRuntime.runMain(main)
