@@ -6,19 +6,20 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
 import { packClient } from "../src/deploy/pack-client.ts"
+import { version } from "../src/version.ts"
 import { projectRoot } from "./support.ts"
 
 const clientDir = join(projectRoot, "client")
 
-test("the tarball holds the client, its api and the deployed URL, nothing else", async () => {
+test("the tarball holds the client, its api, the root version and the deployed URL, nothing else", async () => {
   const destination = join(await mkdtemp(join(tmpdir(), "proxy-client-")), "client")
   await Effect.runPromise(packClient("https://proxy.example.com", destination))
-  const { version } = JSON.parse(await readFile(join(clientDir, "package.json"), "utf8"))
   const tarball = join(destination, `proxy-client-${version}.tgz`)
   expect(await readdir(destination)).toEqual([`proxy-client-${version}.tgz`])
 
   const listed = await Bun.$`tar tzf ${tarball}`.text()
   expect(listed.trim().split("\n").toSorted()).toEqual(["package/api.ts", "package/constants.ts", "package/index.ts", "package/package.json", "package/url.ts"])
+  expect(await Bun.$`tar xzOf ${tarball} package/package.json`.json()).toMatchObject({ name: "proxy-client", version })
   expect(await Bun.$`tar xzOf ${tarball} package/url.ts`.text()).toContain(`Option.some("https://proxy.example.com")`)
 })
 

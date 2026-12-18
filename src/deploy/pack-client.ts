@@ -8,7 +8,9 @@ import { join } from "node:path"
 import { BunRuntime } from "@effect/platform-bun"
 import { Effect, Redacted } from "effect"
 import * as Credentials from "effect-lib/credentials"
+import clientPackage from "../../client/package.json" with { type: "json" }
 import { ProxyUrl } from "../credentials.ts"
+import { version } from "../version.ts"
 
 const projectRoot = join(import.meta.dir, "../..")
 const assetsDir = join(projectRoot, "dist/assets/client")
@@ -19,12 +21,15 @@ const urlModule = (url: string) => `import { Option } from "effect"
 export const builtInUrl: Option.Option<string> = Option.some(${JSON.stringify(url)})
 `
 
-// The client's files in a fresh directory, url.ts naming `url`, packed into `destination`, which it replaces.
+// The client's files in a fresh directory, url.ts naming `url` and package.json carrying the root version, packed into
+// `destination`, which it replaces.
 export const packClient = (url: string, destination: string) =>
   Effect.promise(async () => {
     const staging = await mkdtemp(join(tmpdir(), "proxy-client-"))
     try {
       await cp(join(projectRoot, "client"), staging, { recursive: true })
+      const { name, ...rest } = clientPackage
+      await writeFile(join(staging, "package.json"), `${JSON.stringify({ name, version, ...rest }, null, 2)}\n`)
       await writeFile(join(staging, "url.ts"), urlModule(url))
       await rm(destination, { recursive: true, force: true })
       await Bun.$`bun pm pack --quiet --destination ${destination}`.cwd(staging).quiet()
