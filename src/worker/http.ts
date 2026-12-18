@@ -1,53 +1,43 @@
 import { ApiKeyAuth, CurrentApiKey } from "api-key-auth"
-import { Config, Context, Effect, Layer } from "effect"
+import { Config, Effect, Layer } from "effect"
 import { FetchHttpClient, HttpServerError, type HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import * as Credentials from "effect-lib/credentials"
 import * as OpenAIImage from "effect-lib/openai-image"
 import * as Push from "effect-lib/push"
-import { LakeClient } from "lake-client"
-import { ProxyApi, ProxyError, RateLimited, RateLimitGuard } from "../../client/api.ts"
+import { BackupsRateLimitGuard, ProxyApi, RateLimited, RateLimitGuard } from "../../client/api.ts"
+import { backupsHandlers } from "./backups.ts"
+import { Background, logCall, recordInLake, toProxyError } from "./calls.ts"
+
+export { Background } from "./calls.ts"
 
 // Refuses the call when `isWithinRateLimit` is false, before it reaches the handler.
+const refuseOverLimit = (isWithinRateLimit: Effect.Effect<boolean>, limit: string) =>
+  Effect.fnUntraced(function* refuseOverLimit<A, E, R>(httpEffect: Effect.Effect<A, E, R>) {
+    if (!(yield* isWithinRateLimit)) {
+      return yield* new RateLimited({ message: `over the proxy's ${limit} rate limit, retry in a minute` })
+    }
+    return yield* httpEffect
+  })
+
+// The limit the upstream apis share.
 export const rateLimitGuard = (isWithinRateLimit: Effect.Effect<boolean>) =>
-  Layer.succeed(
-    RateLimitGuard,
-    RateLimitGuard.of(
-      Effect.fnUntraced(function* rateLimitGuard(httpEffect) {
-        if (!(yield* isWithinRateLimit)) {
-          return yield* new RateLimited({ message: "over the proxy's rate limit, retry in a minute" })
-        }
-        return yield* httpEffect
-      })
-    )
-  )
+  Layer.succeed(RateLimitGuard, RateLimitGuard.of(refuseOverLimit(isWithinRateLimit, "upstream")))
+
+// The backups' own limit.
+export const backupsRateLimitGuard = (isWithinRateLimit: Effect.Effect<boolean>) =>
+  Layer.succeed(BackupsRateLimitGuard, BackupsRateLimitGuard.of(refuseOverLimit(isWithinRateLimit, "backups")))
 
 // The admin routes, the Bearer middleware and its scopes; keys look like pxy_<43 characters>.
-const apiKeyAuth = ApiKeyAuth.layer(ProxyApi, { adminKey: Config.Redacted("PROXY_ADMIN_API_KEY"), prefix: "pxy_", scopes: ["push", "images"] })
+const apiKeyAuth = ApiKeyAuth.layer(ProxyApi, { adminKey: Config.Redacted("PROXY_ADMIN_API_KEY"), prefix: "pxy_", scopes: ["push", "images", "backups"] })
 
 const healthHandlers = HttpApiBuilder.group(ProxyApi, "health", (handlers) =>
   Effect.map(Config.String("DEPLOY_VERSION"), (version) => handlers.handle("check", () => Effect.succeed({ status: "ok" as const, version })))
 )
 
-// An upstream's failure, or its credentials missing from the Worker's env, as the proxy's error.
-const toProxyError = (error: { readonly message: string }) => new ProxyError({ message: error.message })
-
-// Who called what, never what they sent.
-const logCall = (endpoint: string) => Effect.flatMap(Effect.service(CurrentApiKey), (key) => Effect.logInfo(`${endpoint} by ${key.name} (${key.id})`))
-
-// Runs work after the response is sent, without delaying or failing it: the request's ctx.waitUntil on the Worker.
-export class Background extends Context.Service<Background, { readonly run: (effect: Effect.Effect<void>) => Effect.Effect<void> }>()("proxy/Background") {}
-
-// The push as a push.sent event in Lake, with LAKE_URL and PROXY_LAKE_API_KEY. Lake failing, or missing from the Config, is
-// only logged, by its tag: its message could quote the push.
+// The push as a push.sent event in Lake.
 const recordPushSent = (keyName: string, payload: { readonly message: string; readonly title?: string }) =>
-  Effect.gen(function* recordPushSent() {
-    const url = yield* Config.String("LAKE_URL")
-    const apiKey = yield* Config.Redacted("PROXY_LAKE_API_KEY")
-    yield* LakeClient.use((lake) => lake.record({ source: "proxy", type: "push.sent", occurred_at: Date.now(), subject: keyName, data: { ...payload } })).pipe(
-      Effect.provide(LakeClient.layer({ url, apiKey }))
-    )
-  }).pipe(Effect.catch((error) => Effect.logWarning(`POST /api/push by ${keyName}: not recorded in Lake, ${error._tag}`)))
+  recordInLake({ type: "push.sent", subject: keyName, data: { ...payload } })
 
 const pushHandlers = HttpApiBuilder.group(ProxyApi, "push", (handlers) =>
   Effect.gen(function* pushHandlers() {
@@ -85,9 +75,9 @@ const upstreams = Layer.unwrap(
   })
 ).pipe(Layer.provide([Credentials.envOnlyLayer, FetchHttpClient.layer]))
 
-// ProxyApi's routes; needs the database's SqlClient, the RateLimitGuard, the Background, and PROXY_ADMIN_API_KEY,
+// ProxyApi's routes; needs the database's SqlClient, both rate limit guards, the Background, the BackupBucket, and PROXY_ADMIN_API_KEY,
 // DEPLOY_VERSION, the upstreams' credentials and Lake's in the Config.
-export const routes = HttpApiBuilder.layer(ProxyApi).pipe(Layer.provide([healthHandlers, pushHandlers, imagesHandlers]), Layer.provide([apiKeyAuth, upstreams]))
+export const routes = HttpApiBuilder.layer(ProxyApi).pipe(Layer.provide([healthHandlers, pushHandlers, imagesHandlers, backupsHandlers]), Layer.provide([apiKeyAuth, upstreams]))
 
 // Failures the API doesn't encode itself, such as an unknown route, as responses.
 export const respondToFailures = <E, R>(handle: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>

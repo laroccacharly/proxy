@@ -5,6 +5,7 @@
   "type": "module",
   "files": [
     "api.ts",
+    "constants.ts",
     "index.ts",
     "url.ts"
   ],

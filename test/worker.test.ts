@@ -1,17 +1,19 @@
 // The Worker's HttpApi in Bun, over SQLite in memory with the tables from ./migrations, behind a real port so the
 // typed client and the `proxy keys` command reach it as they would the Worker. A fake Pushover and a fake OpenAI
-// stand in upstream, and a fake Lake records the pushes.
+// stand in upstream, a fake Lake records the pushes and the backups, and a map stands in for the backups' R2 bucket.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { SqliteClient } from "@effect/sql-sqlite-bun"
-import { ConfigProvider, Effect, Layer } from "effect"
+import { ConfigProvider, Effect, Layer, Option, Stream } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { SqlClient } from "effect/sql"
 import type { NewEvent } from "lake-client"
+import { ProxyError } from "../client/api.ts"
 import { ProxyClient } from "../client/index.ts"
-import { Background, rateLimitGuard, routes } from "../src/worker/http.ts"
+import { BackupBucket, type StoredObject } from "../src/worker/backups.ts"
+import { Background, backupsRateLimitGuard, rateLimitGuard, routes } from "../src/worker/http.ts"
 import { checkPush as checkPushAt, clientOf as clientAt, outcome, projectRoot, run, runKeys as runSupportKeys } from "./support.ts"
 
 const ADMIN_API_KEY = "test-proxy-admin-api-key"
@@ -115,22 +117,63 @@ const workerEnv = {
   DEPLOY_VERSION: VERSION,
 }
 
+// Like R2 behind the binding: a body must be exactly as long as declared, as FixedLengthStream makes it, and a key is never
+// written twice.
+const fakeBucket = () => {
+  const objects = new Map<string, { readonly bytes: Uint8Array; readonly uploaded: number }>()
+  const fail = (message: string) => Effect.fail(new ProxyError({ message }))
+  const storedObject = ([key, { bytes, uploaded }]: [string, { readonly bytes: Uint8Array; readonly uploaded: number }]): StoredObject => ({
+    key,
+    size: bytes.byteLength,
+    uploaded,
+  })
+  return {
+    objects,
+    layer: Layer.succeed(
+      BackupBucket,
+      BackupBucket.of({
+        put: (key, body, size) =>
+          Effect.gen(function* put() {
+            const bytes = yield* Stream.mkUint8Array(body).pipe(Effect.mapError(() => new ProxyError({ message: "body failed" })))
+            if (bytes.byteLength !== size) {
+              return yield* fail(`declared ${size} bytes, sent ${bytes.byteLength}`)
+            }
+            if (objects.has(key)) {
+              return yield* fail(`${key} written twice`)
+            }
+            const uploaded = Date.now()
+            objects.set(key, { bytes, uploaded })
+            return { key, size: bytes.byteLength, uploaded }
+          }),
+        list: (prefix) => Effect.sync(() => [...objects].filter(([key]) => key.startsWith(prefix)).map(storedObject)),
+        get: (key) => Effect.sync(() => Option.map(Option.fromUndefinedOr(objects.get(key)), ({ bytes }) => Stream.make(bytes))),
+      })
+    ),
+  }
+}
+
 interface TestWorker {
   readonly url: string
   // How many calls reached the rate limit.
   readonly rateLimitCalls: () => number
+  // Every object in the backups bucket, by key.
+  readonly backupObjects: () => ReadonlyArray<string>
+  // Writes an object straight into the fake bucket, bypassing the API.
+  readonly putRawBackupObject: (key: string, bytes: Uint8Array) => void
   // Until the work the requests so far left in the Background is done.
   readonly settled: () => Promise<void>
   readonly stop: () => Promise<void>
 }
 
-// A fresh database each, and a rate limit that lets everything through, or nothing.
-const startWorker = (options: { readonly withinRateLimit: boolean }): TestWorker => {
+// A fresh database and bucket each, and rate limits that let everything through, or nothing.
+const startWorker = (options: { readonly withinRateLimit: boolean; readonly withinBackupsRateLimit?: boolean }): TestWorker => {
   let rateLimitCalls = 0
   const isWithinRateLimit = Effect.sync(() => {
     rateLimitCalls++
     return options.withinRateLimit
   })
+  const bucket = fakeBucket()
+  const isWithinBackupsRateLimit = Effect.succeed(options.withinBackupsRateLimit ?? options.withinRateLimit)
   // Like ctx.waitUntil: the work runs on its own, with the caller's context, and the request doesn't wait for it.
   const pending: Array<Promise<void>> = []
   const background = Layer.succeed(
@@ -139,7 +182,14 @@ const startWorker = (options: { readonly withinRateLimit: boolean }): TestWorker
   )
   const { handler, dispose } = HttpRouter.toWebHandler(
     routes.pipe(
-      Layer.provide([rateLimitGuard(isWithinRateLimit), background, migratedSqlite, HttpServer.layerServices]),
+      Layer.provide([
+        rateLimitGuard(isWithinRateLimit),
+        backupsRateLimitGuard(isWithinBackupsRateLimit),
+        background,
+        bucket.layer,
+        migratedSqlite,
+        HttpServer.layerServices,
+      ]),
       Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(workerEnv)))
     ),
     { disableLogger: true }
@@ -148,6 +198,10 @@ const startWorker = (options: { readonly withinRateLimit: boolean }): TestWorker
   return {
     url: server.url.origin,
     rateLimitCalls: () => rateLimitCalls,
+    backupObjects: () => [...bucket.objects.keys()],
+    putRawBackupObject: (key, bytes) => {
+      bucket.objects.set(key, { bytes, uploaded: Date.now() })
+    },
     settled: async () => {
       await Promise.all(pending)
     },
@@ -227,8 +281,8 @@ describe("proxy keys", () => {
     expect(listed.stderr).toContain("refused the admin key")
   })
 
-  test("only the push and images scopes, or all, are accepted", async () => {
-    const created = await runKeys(worker, ["create", "x", "--scope", "push", "--scope", "images"])
+  test("only the push, images and backups scopes, or all, are accepted", async () => {
+    const created = await runKeys(worker, ["create", "x", "--scope", "push", "--scope", "images", "--scope", "backups"])
     expect(created.exitCode).toBe(0)
     const refused = await outcome(
       Effect.flatMap(clientOf(worker, { admin: ADMIN_API_KEY }), (client) => client.apiKeys.create({ payload: { name: "x", scopes: ["mail"] } }))
@@ -397,6 +451,128 @@ describe("ProxyClient.generateImage", () => {
   })
 })
 
+describe("ProxyClient backups", () => {
+  const withClient = <A, E>(apiKey: string, use: (client: ProxyClient["Service"]) => Effect.Effect<A, E>) =>
+    Effect.runPromise(ProxyClient.use(use).pipe(Effect.provide(ProxyClient.layer({ url: worker.url, apiKey }))))
+
+  const failureOf = <A, E extends { readonly _tag: string; readonly message: string }>(apiKey: string, use: (client: ProxyClient["Service"]) => Effect.Effect<A, E>) =>
+    withClient(apiKey, (client) => Effect.flip(use(client)))
+
+  const bytesOf = (text: string) => new TextEncoder().encode(text)
+
+  test("a backup comes back byte for byte from its snapshot", async () => {
+    const key = await createKey(worker, "laptop", ["backups"])
+    const content = bytesOf("sqlite bytes")
+    const snapshot = await withClient(key, (client) => client.backup("memo.sqlite", content))
+    expect(snapshot).toMatchObject({ name: "memo.sqlite", size: content.byteLength })
+    expect(snapshot.id).toMatch(/^\d{8}T\d{9}Z-[\da-f]{8}$/u)
+    const downloaded = await withClient(key, (client) => client.downloadSnapshot("memo.sqlite", snapshot.id))
+    expect(downloaded).toEqual(content)
+  })
+
+  test("every backup is a new snapshot: none is overwritten, listed newest first, summed per name", async () => {
+    const key = await createKey(worker, "desktop", ["backups"])
+    const first = await withClient(key, (client) => client.backup("notes", bytesOf("v1")))
+    // Distinct millisecond so `second.id` sorts after `first.id` by timestamp, not by random suffix.
+    await Bun.sleep(2)
+    const second = await withClient(key, (client) => client.backup("notes", bytesOf("version 2")))
+    const photos = await withClient(key, (client) => client.backup("photos", bytesOf("jpeg")))
+
+    const snapshots = await withClient(key, (client) => client.listSnapshots("notes"))
+    expect(snapshots).toEqual([second, first])
+    expect(await withClient(key, (client) => client.downloadSnapshot("notes", first.id))).toEqual(bytesOf("v1"))
+
+    const summaries = await withClient(key, (client) => client.listBackups)
+    expect(summaries).toEqual([
+      { name: "notes", snapshots: 2, bytes: 11, latestAt: second.uploadedAt },
+      { name: "photos", snapshots: 1, bytes: 4, latestAt: photos.uploadedAt },
+    ])
+  })
+
+  test("an empty backup is refused with EmptySnapshot", async () => {
+    const key = await createKey(worker, "empty-caller", ["backups"])
+    fakeLake.received = []
+    const before = worker.backupObjects().length
+    const error = await failureOf(key, (client) => client.backup("empty", new Uint8Array(0)))
+    expect(error._tag).toBe("EmptySnapshot")
+    expect(worker.backupObjects()).toHaveLength(before)
+    await worker.settled()
+    expect(fakeLake.received).toEqual([])
+  })
+
+  test("stray objects in the bucket that aren't valid snapshots are ignored", async () => {
+    const key = await createKey(worker, "messy", ["backups"])
+    const valid = await withClient(key, (client) => client.backup("notes", bytesOf("ok")))
+    worker.putRawBackupObject("backups/messy/notes/", new Uint8Array(0))
+    worker.putRawBackupObject("backups/messy/notes/not-a-snapshot-id", bytesOf("junk"))
+    worker.putRawBackupObject("backups/messy/../20261218T123501123Z-1a2b3c4d", bytesOf("junk"))
+
+    expect(await withClient(key, (client) => client.listSnapshots("notes"))).toEqual([valid])
+    expect(await withClient(key, (client) => client.listBackups)).toEqual([{ name: "notes", snapshots: 1, bytes: 2, latestAt: valid.uploadedAt }])
+  })
+
+  test("a key sees only its own backups, stored under its name", async () => {
+    const owner = await createKey(worker, "owner", ["backups"])
+    const other = await createKey(worker, "other", ["backups"])
+    const snapshot = await withClient(owner, (client) => client.backup("secret", bytesOf("mine")))
+    expect(worker.backupObjects()).toContain(`backups/owner/secret/${snapshot.id}`)
+    expect(await withClient(other, (client) => client.listSnapshots("secret"))).toEqual([])
+    expect(await withClient(other, (client) => client.listBackups)).toEqual([])
+    expect((await failureOf(other, (client) => client.downloadSnapshot("secret", snapshot.id)))._tag).toBe("SnapshotNotFound")
+  })
+
+  test("an unknown snapshot is SnapshotNotFound", async () => {
+    const key = await createKey(worker, "laptop", ["backups"])
+    expect((await failureOf(key, (client) => client.downloadSnapshot("nothing", "20261218T123501123Z-1a2b3c4d")))._tag).toBe("SnapshotNotFound")
+  })
+
+  test("a name that isn't one path segment is refused before it reaches the bucket", async () => {
+    const key = await createKey(worker, "laptop", ["backups"])
+    const before = worker.backupObjects().length
+    for (const name of ["a/b", "..", "", "with space"]) {
+      expect((await failureOf(key, (client) => client.backup(name, bytesOf("x"))))._tag).toBe("ProxyError")
+    }
+    const raw = await fetch(`${worker.url}/api/backups/with%20space`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/octet-stream", "x-snapshot-size": "1" },
+      body: bytesOf("x"),
+    })
+    expect(raw.status).toBe(400)
+    expect(worker.backupObjects()).toHaveLength(before)
+  })
+
+  test("a body longer or shorter than its declared size is refused", async () => {
+    const key = await createKey(worker, "laptop", ["backups"])
+    const longer = Effect.flatMap(clientOf(worker, { key }), (client) =>
+      client.backups.upload({ params: { name: "liar" }, headers: { "x-snapshot-size": 1 }, payload: Stream.make(bytesOf("longer")) })
+    )
+    const shorter = Effect.flatMap(clientOf(worker, { key }), (client) =>
+      client.backups.upload({ params: { name: "liar" }, headers: { "x-snapshot-size": 10 }, payload: Stream.make(bytesOf("short")) })
+    )
+    expect(await outcome(longer)).toBe("ProxyError")
+    expect(await outcome(shorter)).toBe("ProxyError")
+    expect(worker.backupObjects().filter((objectKey) => objectKey.includes("/liar/"))).toEqual([])
+  })
+
+  test("a key without the backups scope gets Forbidden, and a backups key can't push", async () => {
+    const pusher = await createKey(worker, "pusher", ["push"])
+    const backups = await createKey(worker, "backups-only", ["backups"])
+    expect((await failureOf(pusher, (client) => client.backup("x", bytesOf("x"))))._tag).toBe("Forbidden")
+    expect((await failureOf(pusher, (client) => client.listBackups))._tag).toBe("Forbidden")
+    expect((await failureOf(backups, (client) => client.notify("hi")))._tag).toBe("Forbidden")
+  })
+
+  test("a backup is recorded in Lake as backup.uploaded, by the calling key's name, without its content", async () => {
+    const key = await createKey(worker, "recorder", ["backups"])
+    fakeLake.received = []
+    const snapshot = await withClient(key, (client) => client.backup("db", bytesOf("private")))
+    await worker.settled()
+    expect(fakeLake.received.map(({ event }) => event)).toEqual([
+      { source: "proxy", type: "backup.uploaded", occurred_at: expect.any(Number), subject: "recorder", data: { name: "db", id: snapshot.id, size: 7 } },
+    ])
+  })
+})
+
 describe("over the rate limit", () => {
   let limited: TestWorker
 
@@ -409,6 +585,26 @@ describe("over the rate limit", () => {
   test("a valid key gets 429 RateLimited", async () => {
     const key = await createKey(limited, "laptop", ["push"])
     expect(await outcome(checkPush(limited, { key }))).toBe("RateLimited")
+  })
+
+  test("backups have their own limit: over the upstream one, a backup still goes through", async () => {
+    const backupsWorker = startWorker({ withinRateLimit: false, withinBackupsRateLimit: true })
+    try {
+      const key = await createKey(backupsWorker, "laptop", ["push", "backups"])
+      const snapshot = await Effect.runPromise(
+        ProxyClient.use((client) => client.backup("db", new Uint8Array([1]))).pipe(Effect.provide(ProxyClient.layer({ url: backupsWorker.url, apiKey: key })))
+      )
+      expect(snapshot.size).toBe(1)
+      expect(await outcome(checkPush(backupsWorker, { key }))).toBe("RateLimited")
+    } finally {
+      await backupsWorker.stop()
+    }
+  })
+
+  test("over the backups limit, a backup gets 429 RateLimited", async () => {
+    const key = await createKey(limited, "laptop", ["backups"])
+    const listed = Effect.flatMap(clientOf(limited, { key }), (client) => client.backups.list())
+    expect(await outcome(listed)).toBe("RateLimited")
   })
 
   test("a call without a valid key gets 401 and spends none of the limit", async () => {

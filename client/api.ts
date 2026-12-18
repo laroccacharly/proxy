@@ -1,12 +1,19 @@
 import { ApiKeyAuth, ApiKeyRoutes, CallingApiKey } from "api-key-auth"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema } from "effect/http-api"
+import { MAX_BACKUP_NAME_LENGTH, MAX_SNAPSHOT_BYTES } from "./constants.ts"
 
 // Any failure behind the proxy: an upstream error, its credentials missing on the Worker, or the Worker unreachable.
 export class ProxyError extends Schema.TaggedError<ProxyError>()("ProxyError", { message: Schema.String }, { httpApiStatus: 502 }) {}
 
-// The Worker refused the request to cap spending on the upstream apis.
+// The Worker refused the request to cap spending on the upstream apis, or on backups.
 export class RateLimited extends Schema.TaggedError<RateLimited>()("RateLimited", { message: Schema.String }, { httpApiStatus: 429 }) {}
+
+// Refused: a snapshot must carry at least one byte.
+export class EmptySnapshot extends Schema.TaggedError<EmptySnapshot>()("EmptySnapshot", { name: Schema.String }, { httpApiStatus: 400 }) {}
+
+// No snapshot by that id under that backup name, for the calling key's name.
+export class SnapshotNotFound extends Schema.TaggedError<SnapshotNotFound>()("SnapshotNotFound", { name: Schema.String, id: Schema.String }, { httpApiStatus: 404 }) {}
 
 // Mirrors ImageOptions from effect-lib/openai-image.
 export const ImageOptions = Schema.Struct({
@@ -57,5 +64,59 @@ export class ImagesRoutes extends HttpApiGroup.make("images")
   .middleware(ApiKeyAuth.Bearer)
   .annotate(ApiKeyAuth.Scope, "images") {}
 
-// The Worker's API: /health with no key, the admin key routes, then one set of routes per upstream api.
-export class ProxyApi extends HttpApi.make("proxy").add(HealthGroup).add(ApiKeyRoutes).add(PushRoutes).add(ImagesRoutes) {}
+// One path segment: letters, digits, `.`, `_` and `-`, and not only dots, which a URL would resolve away.
+export const BackupName = Schema.String.check(
+  Schema.isPattern(new RegExp(`^(?!\\.+$)[\\w.-]{1,${MAX_BACKUP_NAME_LENGTH}}$`, "u"), {
+    expected: `a backup name of letters, digits, '.', '_' and '-', at most ${MAX_BACKUP_NAME_LENGTH} characters`,
+  })
+)
+
+// When the snapshot was taken, then a random suffix, e.g. 20261218T123501123Z-1a2b3c4d; ids sort by time.
+export const SnapshotId = Schema.String.check(Schema.isPattern(/^\d{8}T\d{9}Z-[\da-f]{8}$/u, { expected: "a snapshot id, e.g. 20261218T123501123Z-1a2b3c4d" }))
+
+// The snapshot's length, which R2 needs before it reads the body.
+const SnapshotSize = Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: MAX_SNAPSHOT_BYTES }))
+
+// `uploadedAt`: epoch milliseconds.
+export const Snapshot = Schema.Struct({ name: BackupName, id: SnapshotId, size: Schema.Int, uploadedAt: Schema.Int })
+
+export type Snapshot = typeof Snapshot.Type
+
+// One backup name's snapshots, all kept: how many, their total bytes, and when the newest was uploaded.
+export const BackupSummary = Schema.Struct({ name: BackupName, snapshots: Schema.Int, bytes: Schema.Int, latestAt: Schema.Int })
+
+export type BackupSummary = typeof BackupSummary.Type
+
+// Refuses a backup call over the backups' own rate limit, so backups never spend the upstream apis' limit.
+export class BackupsRateLimitGuard extends HttpApiMiddleware.Service<BackupsRateLimitGuard>()("proxy/BackupsRateLimitGuard", { error: RateLimited }) {}
+
+const nameParams = { name: BackupName }
+
+// Needs a key with the backups scope. Backups are scoped by the calling key's name, and only ever add snapshots: none is
+// overwritten or deleted.
+export class BackupsRoutes extends HttpApiGroup.make("backups")
+  .add(
+    HttpApiEndpoint.post("upload", "/api/backups/:name", {
+      params: nameParams,
+      headers: { "x-snapshot-size": SnapshotSize },
+      payload: HttpApiSchema.StreamUint8Array({ maxBytes: MAX_SNAPSHOT_BYTES }),
+      success: Snapshot,
+      error: [ProxyError, RateLimited, EmptySnapshot],
+    })
+  )
+  .add(HttpApiEndpoint.get("list", "/api/backups", { success: Schema.Array(BackupSummary), error: [ProxyError, RateLimited] }))
+  // Newest first.
+  .add(HttpApiEndpoint.get("snapshots", "/api/backups/:name", { params: nameParams, success: Schema.Array(Snapshot), error: [ProxyError, RateLimited] }))
+  .add(
+    HttpApiEndpoint.get("download", "/api/backups/:name/:id", {
+      params: { name: BackupName, id: SnapshotId },
+      success: HttpApiSchema.StreamUint8Array(),
+      error: [ProxyError, RateLimited, SnapshotNotFound],
+    })
+  )
+  .middleware(BackupsRateLimitGuard)
+  .middleware(ApiKeyAuth.Bearer)
+  .annotate(ApiKeyAuth.Scope, "backups") {}
+
+// The Worker's API: /health with no key, the admin key routes, one set of routes per upstream api, then the backups.
+export class ProxyApi extends HttpApi.make("proxy").add(HealthGroup).add(ApiKeyRoutes).add(PushRoutes).add(ImagesRoutes).add(BackupsRoutes) {}

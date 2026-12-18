@@ -2,11 +2,14 @@ import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RateLimit } from "@cloudflare/workers-types"
 import { D1Client } from "@effect/sql-d1"
 import { ALCHEMY_DEV } from "alchemy"
+import * as RemovalPolicy from "alchemy/RemovalPolicy"
 import type { RuntimeContext } from "alchemy/RuntimeContext"
 import { Config, Effect, Layer, Option } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import * as Deploy from "effect-lib/deploy"
-import { Background, rateLimitGuard, respondToFailures, routes } from "./http.ts"
+import { BackupBucket } from "./backups.ts"
+import { Background, backupsRateLimitGuard, rateLimitGuard, respondToFailures, routes } from "./http.ts"
+import { r2BackupBucket } from "./r2.ts"
 
 // `true` skips the rate limit. Set only under `alchemy dev`.
 const rateLimiterDisabled = Config.String("DISABLE_RATE_LIMITER").pipe(
@@ -58,12 +61,12 @@ const domainOf = (proxyUrl: string): { readonly domain?: string } => {
   return { domain: hostname }
 }
 
-// One constant key: every consumer shares the limit, which bounds the upstream cost.
-const rateLimitCheck = (rateLimit: RateLimit, isDisabled: boolean) => {
+// One constant key per limit: every consumer shares it, which bounds the upstream cost, or the backups' storage.
+const rateLimitCheck = (rateLimit: RateLimit, key: string, isDisabled: boolean) => {
   if (isDisabled) {
     return Effect.succeed(true)
   }
-  return Effect.promise(() => rateLimit.limit({ key: "api" })).pipe(Effect.map((outcome) => outcome.success))
+  return Effect.promise(() => rateLimit.limit({ key })).pipe(Effect.map((outcome) => outcome.success))
 }
 
 export default class Worker extends Cloudflare.Worker<Worker>()(
@@ -101,18 +104,26 @@ export default class Worker extends Cloudflare.Worker<Worker>()(
     const database = yield* Cloudflare.D1.Database("Proxy", { name: "proxy", migrations: "./migrations" })
     const db = yield* Cloudflare.D1.QueryDatabase(database)
     const limiter = yield* Cloudflare.RateLimit("API", { namespaceId: 2402, simple: { limit: 30, period: 60 } })
+    // Not "Backups": its binding would take the bucket's name, and one of the two would be dropped.
+    const backupsLimiter = yield* Cloudflare.RateLimit("BackupsRateLimit", { namespaceId: 2403, simple: { limit: 60, period: 60 } })
+    // Private: no r2.dev domain, no custom domain. Kept when the stack is destroyed, since it holds the only copies.
+    const backupsBucket = yield* Cloudflare.R2.Bucket("Backups", { name: "proxy-backups" }).pipe(RemovalPolicy.retain())
+    const backups = yield* Cloudflare.R2.ReadWriteBucket(backupsBucket)
     // Built for each request: the bindings are only reachable inside one.
     const handleFetch = Effect.gen(function* handleFetch() {
       const sql = D1Client.layer({ db: yield* db.raw })
       // This request's own, which waitUntil needs.
       const executionContext = yield* Cloudflare.WorkerExecutionContext
       const runtime = yield* Effect.context<RuntimeContext>()
-      const guard = rateLimitGuard(rateLimitCheck(yield* limiter.raw, yield* rateLimiterDisabled))
+      const isDisabled = yield* rateLimiterDisabled
+      const guard = rateLimitGuard(rateLimitCheck(yield* limiter.raw, "api", isDisabled))
+      const backupsGuard = backupsRateLimitGuard(rateLimitCheck(yield* backupsLimiter.raw, "backups", isDisabled))
+      const bucket = Layer.succeed(BackupBucket, r2BackupBucket(backups, runtime))
       // This request's ctx.waitUntil.
       const background = Layer.succeed(Background, Background.of({ run: (effect) => executionContext.waitUntil(effect).pipe(Effect.provide(runtime)) }))
-      const handle = yield* HttpRouter.toHttpEffect(routes.pipe(Layer.provide([guard, background, sql, HttpServer.layerServices])))
+      const handle = yield* HttpRouter.toHttpEffect(routes.pipe(Layer.provide([guard, backupsGuard, background, bucket, sql, HttpServer.layerServices])))
       return yield* respondToFailures(handle)
     })
     return { fetch: handleFetch.pipe(Effect.orDie) }
-  }).pipe(Effect.provide(Layer.mergeAll(Cloudflare.D1.QueryDatabaseBinding, Cloudflare.Workers.RateLimitBinding)))
+  }).pipe(Effect.provide(Layer.mergeAll(Cloudflare.D1.QueryDatabaseBinding, Cloudflare.Workers.RateLimitBinding, Cloudflare.R2.ReadWriteBucketBinding)))
 ) {}

@@ -1,11 +1,12 @@
 import { ApiKeyAuth, Forbidden, Unauthorized } from "api-key-auth"
-import { Config, Context, Effect, Layer, Option, Redacted } from "effect"
+import { Config, Context, Effect, Layer, Option, Redacted, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
-import { ImageOptions, ProxyApi, ProxyError, RateLimited } from "./api.ts"
+import { type BackupSummary, EmptySnapshot, ImageOptions, ProxyApi, ProxyError, RateLimited, type Snapshot, SnapshotNotFound } from "./api.ts"
+import { MAX_SNAPSHOT_BYTES } from "./constants.ts"
 import { builtInUrl } from "./url.ts"
 
-export { Forbidden, ImageOptions, ProxyError, RateLimited, Unauthorized }
+export { type BackupSummary, EmptySnapshot, Forbidden, ImageOptions, MAX_SNAPSHOT_BYTES, ProxyError, RateLimited, type Snapshot, SnapshotNotFound, Unauthorized }
 
 // What the Worker may refuse a call with, beside the upstream's own failure.
 export type CallError = ProxyError | RateLimited | Unauthorized | Forbidden
@@ -22,6 +23,13 @@ export class ProxyClient extends Context.Service<
     readonly notify: (message: string, options?: NotifyOptions) => Effect.Effect<void, CallError>
     // A new PNG from the prompt, generated with the Worker's OpenAI key.
     readonly generateImage: (prompt: string, options?: ImageOptions) => Effect.Effect<Uint8Array, CallError>
+    // Keeps `bytes` as a new snapshot of the backup `name`, beside the earlier ones, which stay. Backups are scoped by key name.
+    readonly backup: (name: string, bytes: Uint8Array) => Effect.Effect<Snapshot, CallError | EmptySnapshot>
+    // The calling key name's backups, with how many snapshots each holds and their total size.
+    readonly listBackups: Effect.Effect<ReadonlyArray<BackupSummary>, CallError>
+    // The backup's snapshots, newest first.
+    readonly listSnapshots: (name: string) => Effect.Effect<ReadonlyArray<Snapshot>, CallError>
+    readonly downloadSnapshot: (name: string, id: string) => Effect.Effect<Uint8Array, CallError | SnapshotNotFound>
   }
 >()("proxy/ProxyClient") {
   // What the options leave out comes from the ConfigProvider (the environment in Bun, the env in a Worker): PROXY_API_KEY,
@@ -86,5 +94,26 @@ export const make = Effect.fnUntraced(function* make(options: ProxyClientOptions
       Effect.withSpan("ProxyClient.generateImage")
     )
 
-  return ProxyClient.of({ notify, generateImage })
+  const backup = (name: string, bytes: Uint8Array) =>
+    client.backups.upload({ params: { name }, headers: { "x-snapshot-size": bytes.byteLength }, payload: Stream.make(bytes) }).pipe(
+      Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
+      Effect.withSpan("ProxyClient.backup")
+    )
+
+  const listBackups = client.backups.list().pipe(Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }), Effect.withSpan("ProxyClient.listBackups"))
+
+  const listSnapshots = (name: string) =>
+    client.backups.snapshots({ params: { name } }).pipe(
+      Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
+      Effect.withSpan("ProxyClient.listSnapshots")
+    )
+
+  const downloadSnapshot = (name: string, id: string) =>
+    client.backups.download({ params: { name, id } }).pipe(
+      Effect.flatMap(Stream.mkUint8Array),
+      Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
+      Effect.withSpan("ProxyClient.downloadSnapshot")
+    )
+
+  return ProxyClient.of({ notify, generateImage, backup, listBackups, listSnapshots, downloadSnapshot })
 })
