@@ -43,7 +43,11 @@ export class PushRoutes extends HttpApiGroup.make("push")
   // The Worker picks the recipient, so a leaked key can only notify the owner.
   .add(
     HttpApiEndpoint.post("notify", "/api/push", {
-      payload: Schema.Struct({ message: Schema.String, title: Schema.optionalKey(Schema.String) }),
+      payload: Schema.Struct({
+        message: Schema.String,
+        title: Schema.optionalKey(Schema.String),
+        email: Schema.optionalKey(Schema.Boolean),
+      }),
       error: [ProxyError, RateLimited],
     })
   )

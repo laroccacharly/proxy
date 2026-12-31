@@ -24,6 +24,7 @@
     "@effect/platform-bun": "4.1.2",
     "@effect/sql-d1": "4.1.2",
     "api-key-auth": "github:laroccacharly/api-key-auth#v0.5.0",
+    "cmail-client": "https://cmail.laroccadev.com/client/cmail-client-0.3.1.tgz",
     "effect": "4.1.2",
     "effect-lib": "github:laroccacharly/effect-lib#v0.62.1",
     "lake-client": "https://lake.laroccadev.com/client/lake-client-0.1.1.tgz"

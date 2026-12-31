@@ -7,7 +7,7 @@
 import * as Deploy from "effect-lib/deploy"
 import * as OpenAIImage from "effect-lib/openai-image"
 import * as Push from "effect-lib/push"
-import { LakeUrl, ProxyAdminApiKey, ProxyLakeApiKey } from "../credentials.ts"
+import { CmailApiKey, LakeUrl, ProxyAdminApiKey, ProxyLakeApiKey } from "../credentials.ts"
 import { version } from "../version.ts"
 
 Deploy.run(
@@ -22,6 +22,7 @@ Deploy.run(
       OpenAIImage.ApiKey,
       LakeUrl,
       ProxyLakeApiKey,
+      CmailApiKey,
     ],
     build: ["bun", "run", "pack:client"],
   },

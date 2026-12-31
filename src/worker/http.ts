@@ -1,4 +1,5 @@
 import { ApiKeyAuth, CurrentApiKey } from "api-key-auth"
+import { Cmail, type CmailError } from "cmail-client"
 import { Config, Effect, Layer } from "effect"
 import { FetchHttpClient, HttpServerError, type HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
@@ -35,13 +36,42 @@ const healthHandlers = HttpApiBuilder.group(ProxyApi, "health", (handlers) =>
   Effect.map(Config.String("DEPLOY_VERSION"), (version) => handlers.handle("check", () => Effect.succeed({ status: "ok" as const, version })))
 )
 
+interface PushPayload {
+  readonly message: string
+  readonly title?: string
+  readonly email?: boolean
+}
+
 // The push as a push.sent event in Lake.
-const recordPushSent = (keyName: string, payload: { readonly message: string; readonly title?: string }) =>
+const recordPushSent = (keyName: string, payload: PushPayload) =>
   recordInLake({ type: "push.sent", subject: keyName, data: { ...payload } })
+
+const emailTitle = (keyName: string, title?: string): string => {
+  const trimmed = title?.trim()
+  if (trimmed !== undefined && trimmed !== "") {
+    return trimmed
+  }
+  return `Push notification (${keyName})`
+}
+
+const cmailFailureDetail = (error: CmailError) => {
+  if (error.status === undefined) {
+    return error.reason
+  }
+  return `${error.reason} (${error.status})`
+}
+
+// Best-effort email copy via cmail: failures are only logged so they never affect the push response.
+const sendPushEmail = (cmail: Cmail["Service"], keyName: string, payload: PushPayload) =>
+  cmail.notify({ title: emailTitle(keyName, payload.title), body: payload.message }).pipe(
+    Effect.asVoid,
+    Effect.catch((error) => Effect.logWarning(`push email by ${keyName}: not sent via cmail, ${cmailFailureDetail(error)}`))
+  )
 
 const pushHandlers = HttpApiBuilder.group(ProxyApi, "push", (handlers) =>
   Effect.gen(function* pushHandlers() {
     const push = yield* Push.Push
+    const cmail = yield* Cmail
     const background = yield* Background
     return handlers
       .handle("check", () => Effect.service(CurrentApiKey))
@@ -51,6 +81,9 @@ const pushHandlers = HttpApiBuilder.group(ProxyApi, "push", (handlers) =>
           yield* push.notify(payload.message, { title: payload.title }).pipe(Effect.mapError(toProxyError))
           const key = yield* CurrentApiKey
           yield* background.run(recordPushSent(key.name, payload))
+          if (payload.email === true) {
+            yield* background.run(sendPushEmail(cmail, key.name, payload))
+          }
         })
       )
   })
@@ -65,13 +98,13 @@ const imagesHandlers = HttpApiBuilder.group(ProxyApi, "images", (handlers) =>
   })
 )
 
-// The upstreams, with their credentials from the Worker's env only; PUSH_ORIGIN and OPENAI_ORIGIN point them
-// elsewhere, as tests do.
+// The upstreams, with their credentials from the Worker's env only; PUSH_ORIGIN, OPENAI_ORIGIN and CMAIL_ORIGIN
+// (or CMAIL_URL) point them elsewhere, as tests do.
 const upstreams = Layer.unwrap(
   Effect.gen(function* upstreams() {
     const pushOrigin = yield* Config.String("PUSH_ORIGIN").pipe(Config.withDefault(Push.ORIGIN))
     const openaiOrigin = yield* Config.String("OPENAI_ORIGIN").pipe(Config.withDefault(OpenAIImage.ORIGIN))
-    return Layer.mergeAll(Push.layer({ origin: pushOrigin }), OpenAIImage.layer({ origin: openaiOrigin }))
+    return Layer.mergeAll(Push.layer({ origin: pushOrigin }), OpenAIImage.layer({ origin: openaiOrigin }), Cmail.layer())
   })
 ).pipe(Layer.provide([Credentials.envOnlyLayer, FetchHttpClient.layer]))
 

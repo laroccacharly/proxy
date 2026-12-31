@@ -29,8 +29,8 @@ const devEnv = (isDev: boolean): Record<string, string> => {
 const optionalEnv = (name: string) =>
   Config.option(Config.String(name)).pipe(Config.map(Option.match({ onNone: () => ({}), onSome: (value) => ({ [name]: value }) })))
 
-// The upstreams' secrets and Lake's, from the environment, required under `alchemy dev` too. PUSH_ORIGIN and OPENAI_ORIGIN are
-// optional: the tests point them at a fake Pushover and a fake OpenAI.
+// The upstreams' secrets and Lake's, from the environment, required under `alchemy dev` too. PUSH_ORIGIN, OPENAI_ORIGIN,
+// CMAIL_ORIGIN and CMAIL_URL are optional: the tests point them at fake upstreams.
 const secretsEnv = Effect.gen(function* secretsEnv() {
   return {
     PUSH_APP_TOKEN: yield* Config.Redacted("PUSH_APP_TOKEN"),
@@ -38,8 +38,11 @@ const secretsEnv = Effect.gen(function* secretsEnv() {
     OPENAI_API_KEY: yield* Config.Redacted("OPENAI_API_KEY"),
     LAKE_URL: yield* Config.String("LAKE_URL"),
     PROXY_LAKE_API_KEY: yield* Config.Redacted("PROXY_LAKE_API_KEY"),
+    CMAIL_API_KEY: yield* Config.Redacted("CMAIL_API_KEY"),
     ...(yield* optionalEnv("PUSH_ORIGIN")),
     ...(yield* optionalEnv("OPENAI_ORIGIN")),
+    ...(yield* optionalEnv("CMAIL_ORIGIN")),
+    ...(yield* optionalEnv("CMAIL_URL")),
   }
 })
 

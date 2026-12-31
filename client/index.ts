@@ -14,6 +14,8 @@ export type CallError = ProxyError | RateLimited | Unauthorized | Forbidden
 export interface NotifyOptions {
   // Shown above the message; Pushover falls back to the application name.
   readonly title?: string
+  // Also send an email copy via cmail (best-effort in the background).
+  readonly email?: boolean
 }
 
 export class ProxyClient extends Context.Service<
@@ -77,13 +79,24 @@ const asRedacted = (apiKey: string | Redacted.Redacted<string>) => {
   return Redacted.make(apiKey)
 }
 
+const notifyPayload = (message: string, options: NotifyOptions) => {
+  const payload: { message: string; title?: string; email?: boolean } = { message }
+  if (options.title !== undefined) {
+    payload.title = options.title
+  }
+  if (options.email !== undefined) {
+    payload.email = options.email
+  }
+  return payload
+}
+
 export const make = Effect.fnUntraced(function* make(options: ProxyClientOptions = {}) {
   const baseUrl = yield* resolveUrl(Option.fromUndefinedOr(options.url))
   const apiKey = yield* resolveApiKey(Option.fromUndefinedOr(options.apiKey))
   const client = yield* HttpApiClient.make(ProxyApi, { baseUrl }).pipe(Effect.provide(ApiKeyAuth.layerClient(apiKey)))
 
   const notify = (message: string, notifyOptions: NotifyOptions = {}) =>
-    client.push.notify({ payload: { message, ...notifyOptions } }).pipe(
+    client.push.notify({ payload: notifyPayload(message, notifyOptions) }).pipe(
       Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
       Effect.withSpan("ProxyClient.notify")
     )

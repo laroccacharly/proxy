@@ -23,5 +23,8 @@ export const LakeUrl = Credentials.secret("LAKE_URL", { label: "lake Worker URL"
 // The Worker's write-only Lake key; not LAKE_API_KEY, the owner's key in the same keyring.
 export const ProxyLakeApiKey = Credentials.secret("PROXY_LAKE_API_KEY", { label: "proxy's lake API key", schema: Schema.String.check(Schema.isStartingWith("lake_")) })
 
+// Cmail's API key, for sending email copies of push notifications.
+export const CmailApiKey = Credentials.secret("CMAIL_API_KEY", { label: "cmail API key" })
+
 // `proxy login` and `proxy auth login | logout | status`, on a consumer machine.
 export const consumerCredentials = Credentials.make([ProxyUrl, ProxyApiKey])

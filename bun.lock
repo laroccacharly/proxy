@@ -8,6 +8,7 @@
         "@effect/platform-bun": "4.1.2",
         "@effect/sql-d1": "4.1.2",
         "api-key-auth": "github:laroccacharly/api-key-auth#v0.5.0",
+        "cmail-client": "https://cmail.laroccadev.com/client/cmail-client-0.3.1.tgz",
         "effect": "4.1.2",
         "effect-lib": "github:laroccacharly/effect-lib#v0.62.1",
         "lake-client": "https://lake.laroccadev.com/client/lake-client-0.1.1.tgz",
@@ -313,6 +314,8 @@
     "chokidar": ["chokidar@5.0.0", "", { "dependencies": { "readdirp": "^5.0.0" } }, "sha512-TQMmc3w+5AxjpL8iIiwebF73dRDF4fBIieAqGn9RGCWaEVwQ6Fb2cGe31Yns0RRIzii5goJ1Y7xbMwo1TxMplw=="],
 
     "cliui": ["cliui@9.0.1", "", { "dependencies": { "string-width": "^7.2.0", "strip-ansi": "^7.1.0", "wrap-ansi": "^9.0.0" } }, "sha512-k7ndgKhwoQveBL+/1tqGJYNz097I7WOvwbmmU2AR5+magtbjPWQTS1C5vzGkBC8Ym8UWRzfKUzUUqFLypY4Q+w=="],
+
+    "cmail-client": ["cmail-client@https://cmail.laroccadev.com/client/cmail-client-0.3.1.tgz", { "peerDependencies": { "effect": "^4.1.2" } }, "sha512-fwRwQU5K+LdmdqV5ypdn2I9JRJg5TVeAFsGINPlIQ7JQpH6NgPbQM0BsM9ebv8WFV2cxmZnS8EhL2tc6uxfhrQ=="],
 
     "detect-libc": ["detect-libc@2.1.2", "", {}, "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="],
 

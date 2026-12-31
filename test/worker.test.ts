@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { SqliteClient } from "@effect/sql-sqlite-bun"
-import { ConfigProvider, Effect, Layer, Option, Stream } from "effect"
+import { ConfigProvider, Effect, Layer, Logger, Option, Stream } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { SqlClient } from "effect/sql"
 import type { NewEvent } from "lake-client"
@@ -21,6 +21,7 @@ const PUSH_APP_TOKEN = "test-push-app-token"
 const PUSH_USER_KEY = "test-push-user-key"
 const OPENAI_API_KEY = "test-openai-api-key"
 const LAKE_API_KEY = "lake_test-proxy-lake-api-key"
+const CMAIL_API_KEY = "test-cmail-api-key"
 const FAKE_PNG = "fake-png-bytes"
 const VERSION = "test-version"
 const migrationsDir = join(projectRoot, "migrations")
@@ -104,6 +105,31 @@ const lake = Bun.serve({
   },
 })
 
+// Answers like cmail's POST /api/email/notify, and keeps the bearer and payload it gets; `down` makes it answer 503.
+const fakeCmail = {
+  received: [] as Array<{ readonly authorization: string | null; readonly title: string; readonly body: string }>,
+  down: false,
+}
+const cmail = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  routes: {
+    "/api/email/notify": {
+      POST: async (request) => {
+        if (fakeCmail.down) {
+          return new Response("down", { status: 503 })
+        }
+        const payload = (await request.json()) as { readonly title: string; readonly body: string }
+        fakeCmail.received.push({ authorization: request.headers.get("authorization"), title: payload.title, body: payload.body })
+        return Response.json(
+          { id: 1, messageId: "<test@cmail.example>", to: "owner@example.com", from: "notify@example.com", title: payload.title },
+          { status: 201 }
+        )
+      },
+    },
+  },
+})
+
 // The Worker's env, as `alchemy dev` would set it.
 const workerEnv = {
   PROXY_ADMIN_API_KEY: ADMIN_API_KEY,
@@ -114,6 +140,8 @@ const workerEnv = {
   OPENAI_ORIGIN: openai.url.origin,
   LAKE_URL: lake.url.origin,
   PROXY_LAKE_API_KEY: LAKE_API_KEY,
+  CMAIL_API_KEY,
+  CMAIL_ORIGIN: cmail.url.origin,
   DEPLOY_VERSION: VERSION,
 }
 
@@ -162,6 +190,9 @@ interface TestWorker {
   readonly putRawBackupObject: (key: string, bytes: Uint8Array) => void
   // Until the work the requests so far left in the Background is done.
   readonly settled: () => Promise<void>
+  // Warning log lines recorded by the Worker.
+  readonly warnings: () => ReadonlyArray<string>
+  readonly clearWarnings: () => void
   readonly stop: () => Promise<void>
 }
 
@@ -174,6 +205,12 @@ const startWorker = (options: { readonly withinRateLimit: boolean; readonly with
   })
   const bucket = fakeBucket()
   const isWithinBackupsRateLimit = Effect.succeed(options.withinBackupsRateLimit ?? options.withinRateLimit)
+  const warnings: Array<string> = []
+  const captureWarnings = Logger.make((log) => {
+    if (log.logLevel === "Warn") {
+      warnings.push(String(log.message))
+    }
+  })
   // Like ctx.waitUntil: the work runs on its own, with the caller's context, and the request doesn't wait for it.
   const pending: Array<Promise<void>> = []
   const background = Layer.succeed(
@@ -190,6 +227,7 @@ const startWorker = (options: { readonly withinRateLimit: boolean; readonly with
         migratedSqlite,
         HttpServer.layerServices,
       ]),
+      Layer.provide(Logger.layer([captureWarnings])),
       Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(workerEnv)))
     ),
     { disableLogger: true }
@@ -204,6 +242,10 @@ const startWorker = (options: { readonly withinRateLimit: boolean; readonly with
     },
     settled: async () => {
       await Promise.all(pending)
+    },
+    warnings: () => [...warnings],
+    clearWarnings: () => {
+      warnings.length = 0
     },
     stop: async () => {
       await server.stop(true)
@@ -234,6 +276,7 @@ afterAll(async () => {
   await pushover.stop(true)
   await openai.stop(true)
   await lake.stop(true)
+  await cmail.stop(true)
 })
 
 test("/health answers the version with no key", async () => {
@@ -317,10 +360,11 @@ describe("/api/push", () => {
 })
 
 describe("ProxyClient.notify", () => {
-  const notify = (apiKey: string, message: string, options?: { readonly title?: string }) =>
+  const notify = (apiKey: string, message: string, options?: { readonly title?: string; readonly email?: boolean }) =>
     ProxyClient.use((client) => client.notify(message, options)).pipe(Effect.provide(ProxyClient.layer({ url: worker.url, apiKey })))
 
-  const notifyOutcome = (apiKey: string) => Effect.runPromise(notify(apiKey, "hi").pipe(Effect.as("ok"), Effect.catch((error) => Effect.succeed(error._tag))))
+  const notifyOutcome = (apiKey: string, options?: { readonly title?: string; readonly email?: boolean }) =>
+    Effect.runPromise(notify(apiKey, "hi", options).pipe(Effect.as("ok"), Effect.catch((error) => Effect.succeed(error._tag))))
 
   test("the fake Pushover gets the message, the title, and the Worker's token and user key", async () => {
     const key = await createKey(worker, "laptop", ["push"])
@@ -401,6 +445,77 @@ describe("ProxyClient.notify", () => {
     })
     expect(pushed).toBe("ok")
     expect(fakePushover.received.map(({ message }) => message)).toEqual(["hi"])
+  })
+
+  test("email omitted or false does not call cmail", async () => {
+    const key = await createKey(worker, "laptop", ["push"])
+    fakeCmail.received = []
+    const unsetEmail: { readonly email?: boolean } = {}
+    await Effect.runPromise(notify(key, "no email", { title: "ci" }))
+    await Effect.runPromise(notify(key, "explicit false", { title: "ci", email: false }))
+    await Effect.runPromise(notify(key, "unset option", { title: "ci", email: unsetEmail.email }))
+    await worker.settled()
+    expect(fakeCmail.received).toEqual([])
+  })
+
+  test("email: true sends a cmail notification with the Worker's key, title, body, and records email in Lake", async () => {
+    const key = await createKey(worker, "pulse", ["push"])
+    fakePushover.received = []
+    fakeCmail.received = []
+    fakeLake.received = []
+    await Effect.runPromise(notify(key, "host silent", { title: "Pulse: host silent", email: true }))
+    await worker.settled()
+    expect(fakePushover.received).toEqual([{ token: PUSH_APP_TOKEN, user: PUSH_USER_KEY, message: "host silent", title: "Pulse: host silent" }])
+    expect(fakeCmail.received).toEqual([
+      { authorization: `Bearer ${CMAIL_API_KEY}`, title: "Pulse: host silent", body: "host silent" },
+    ])
+    expect(fakeLake.received.map(({ event }) => event)).toEqual([
+      {
+        source: "proxy",
+        type: "push.sent",
+        occurred_at: expect.any(Number),
+        subject: "pulse",
+        data: { message: "host silent", title: "Pulse: host silent", email: true },
+      },
+    ])
+  })
+
+  test("email: true uses a non-empty fallback title when title is omitted or blank", async () => {
+    const key = await createKey(worker, "cron", ["push"])
+    fakeCmail.received = []
+    await Effect.runPromise(notify(key, "job finished", { email: true }))
+    await Effect.runPromise(notify(key, "blank title", { title: "   ", email: true }))
+    await worker.settled()
+    expect(fakeCmail.received).toEqual([
+      { authorization: `Bearer ${CMAIL_API_KEY}`, title: "Push notification (cron)", body: "job finished" },
+      { authorization: `Bearer ${CMAIL_API_KEY}`, title: "Push notification (cron)", body: "blank title" },
+    ])
+  })
+
+  test("cmail down logs a warning and does not fail ProxyClient.notify", async () => {
+    const key = await createKey(worker, "laptop", ["push"])
+    fakeCmail.down = true
+    fakePushover.received = []
+    worker.clearWarnings()
+    const pushed = await notifyOutcome(key, { title: "ci", email: true })
+    await worker.settled().finally(() => {
+      fakeCmail.down = false
+    })
+    expect(pushed).toBe("ok")
+    expect(fakePushover.received.map(({ message }) => message)).toEqual(["hi"])
+    expect(worker.warnings().some((line) => line.includes("not sent via cmail") && line.includes("Status (503)"))).toBe(true)
+  })
+
+  test("Pushover refusing a push with email: true does not call cmail", async () => {
+    const key = await createKey(worker, "laptop", ["push"])
+    fakeCmail.received = []
+    fakePushover.rejecting = true
+    const result = await notifyOutcome(key, { title: "ci", email: true }).finally(() => {
+      fakePushover.rejecting = false
+    })
+    await worker.settled()
+    expect(result).toBe("ProxyError")
+    expect(fakeCmail.received).toEqual([])
   })
 
   test("with no url, no PROXY_URL and none built in, the client fails with a ProxyError naming PROXY_URL", async () => {
