@@ -4,7 +4,7 @@ import { D1Client } from "@effect/sql-d1"
 import { ALCHEMY_DEV } from "alchemy"
 import * as RemovalPolicy from "alchemy/RemovalPolicy"
 import type { RuntimeContext } from "alchemy/RuntimeContext"
-import { Config, Effect, Layer, Option } from "effect"
+import { Config, Effect, Layer, Option, String } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import * as Deploy from "effect-lib/deploy"
 import { BackupBucket } from "./backups.ts"
@@ -47,18 +47,19 @@ const secretsEnv = Effect.gen(function* secretsEnv() {
 })
 
 // Where the Worker is reached: PROXY_URL, required on deploy; under `alchemy dev`, the dev server.
-const proxyUrlOf = (devPort: number) =>
-  Effect.gen(function* proxyUrlOf() {
-    if (yield* ALCHEMY_DEV) {
-      return `http://localhost:${devPort}`
-    }
-    return yield* Config.String("PROXY_URL")
-  })
+const proxyUrlOf = Effect.fn("worker.proxyUrlOf")(function* proxyUrlOf(
+  devPort: number
+): Effect.fn.Return<string, Config.ConfigError> {
+  if (yield* ALCHEMY_DEV) {
+    return `http://localhost:${devPort}`
+  }
+  return yield* Config.String("PROXY_URL")
+})
 
 // A host other than workers.dev, which Cloudflare serves without one, is attached as a custom domain.
 const domainOf = (proxyUrl: string): { readonly domain?: string } => {
   const { hostname } = new URL(proxyUrl)
-  if (hostname === "localhost" || hostname.endsWith(".workers.dev")) {
+  if (hostname === "localhost" || String.endsWith(".workers.dev")(hostname)) {
     return {}
   }
   return { domain: hostname }
@@ -69,6 +70,7 @@ const rateLimitCheck = (rateLimit: RateLimit, key: string, isDisabled: boolean) 
   if (isDisabled) {
     return Effect.succeed(true)
   }
+  // oxlint-disable-next-line ts-lint/no-try-promise -- Cloudflare RateLimit binding returns a native Promise
   return Effect.promise(() => rateLimit.limit({ key })).pipe(Effect.map((outcome) => outcome.success))
 }
 
@@ -77,6 +79,7 @@ export default class Worker extends Cloudflare.Worker<Worker>()(
   Effect.gen(function* workerProps() {
     const devPort = yield* Config.Int("DEV_PORT").pipe(Config.withDefault(1340))
     const proxyUrl = yield* proxyUrlOf(devPort)
+    const isDev = yield* ALCHEMY_DEV
     return {
       name: "proxy",
       main: import.meta.url,
@@ -93,7 +96,7 @@ export default class Worker extends Cloudflare.Worker<Worker>()(
       // `bun run pack:client` puts proxy-client's tarball here; requests for it are served before the Worker runs.
       assets: "./dist/assets",
       env: {
-        ...devEnv(yield* ALCHEMY_DEV),
+        ...devEnv(isDev),
         ...(yield* secretsEnv),
         PROXY_ADMIN_API_KEY: yield* Config.Redacted("PROXY_ADMIN_API_KEY"),
         // The Worker reads its props again when it runs, so it needs the URL it was deployed for.
@@ -119,8 +122,10 @@ export default class Worker extends Cloudflare.Worker<Worker>()(
       const executionContext = yield* Cloudflare.WorkerExecutionContext
       const runtime = yield* Effect.context<RuntimeContext>()
       const isDisabled = yield* rateLimiterDisabled
-      const guard = rateLimitGuard(rateLimitCheck(yield* limiter.raw, "api", isDisabled))
-      const backupsGuard = backupsRateLimitGuard(rateLimitCheck(yield* backupsLimiter.raw, "backups", isDisabled))
+      const limiterRaw = yield* limiter.raw
+      const backupsLimiterRaw = yield* backupsLimiter.raw
+      const guard = rateLimitGuard(rateLimitCheck(limiterRaw, "api", isDisabled))
+      const backupsGuard = backupsRateLimitGuard(rateLimitCheck(backupsLimiterRaw, "backups", isDisabled))
       const bucket = Layer.succeed(BackupBucket, r2BackupBucket(backups, runtime))
       // This request's ctx.waitUntil.
       const background = Layer.succeed(Background, Background.of({ run: (effect) => executionContext.waitUntil(effect).pipe(Effect.provide(runtime)) }))
@@ -128,5 +133,5 @@ export default class Worker extends Cloudflare.Worker<Worker>()(
       return yield* respondToFailures(handle)
     })
     return { fetch: handleFetch.pipe(Effect.orDie) }
-  }).pipe(Effect.provide(Layer.mergeAll(Cloudflare.D1.QueryDatabaseBinding, Cloudflare.Workers.RateLimitBinding, Cloudflare.R2.ReadWriteBucketBinding)))
+  }).pipe(Effect.provide([Cloudflare.D1.QueryDatabaseBinding, Cloudflare.Workers.RateLimitBinding, Cloudflare.R2.ReadWriteBucketBinding]))
 ) {}

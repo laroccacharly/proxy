@@ -5,7 +5,7 @@
 // the machine's resolver, a VPN's say, may still cache "not found".
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { Effect, Redacted } from "effect"
+import { Array, DateTime, Effect, Redacted } from "effect"
 import * as CloudflareDns from "effect-lib/cloudflare-dns"
 import * as Credentials from "effect-lib/credentials"
 import * as Deploy from "effect-lib/deploy"
@@ -17,28 +17,30 @@ const { run, outcome } = runnersOver(CloudflareDns.layer())
 
 const { url, adminKey } = await Effect.runPromise(
   Effect.gen(function* liveCredentials() {
-    return { url: Redacted.value(yield* ProxyUrl.resolve), adminKey: Redacted.value(yield* ProxyAdminApiKey.resolve) }
+    const resolvedUrl = yield* ProxyUrl.resolve
+    const resolvedAdminKey = yield* ProxyAdminApiKey.resolve
+    return { url: Redacted.value(resolvedUrl), adminKey: Redacted.value(resolvedAdminKey) }
   }).pipe(Effect.provide(Credentials.layer(Credentials.defaultKeyring())))
 )
 
 // What `bun run deploy` gave the Worker as DEPLOY_VERSION, when it deployed this checkout.
 const version = await Effect.runPromise(Deploy.commitVersion(import.meta.dir))
 
-const keyName = (scope: string) => `live-${new Date().toISOString()}-${scope}`
+const keyName = (scope: string) => `live-${DateTime.formatIso(DateTime.nowUnsafe())}-${scope}`
 
 // Every key the test created, deleted at the end, whether the test got to it or not.
 const createdIds: Array<string> = []
 
 const createKey = async (scope: "push" | "images") => {
   const created = await run(
-    Effect.flatMap(clientOf(url, { admin: adminKey }), (client) => client.apiKeys.create({ payload: { name: keyName(scope), scopes: [scope] } }))
+    clientOf(url, { admin: adminKey }).pipe(Effect.flatMap((client) => client.apiKeys.create({ payload: { name: keyName(scope), scopes: [scope] } })))
   )
   createdIds.push(created.id)
   return created
 }
 
 // `NotFound` when the test deleted it already.
-const deleteKey = (id: string) => outcome(Effect.flatMap(clientOf(url, { admin: adminKey }), (client) => client.apiKeys.delete({ params: { id } })))
+const deleteKey = (id: string) => outcome(clientOf(url, { admin: adminKey }).pipe(Effect.flatMap((client) => client.apiKeys.delete({ params: { id } }))))
 
 let pushKey: { readonly id: string; readonly key: string }
 let imagesKey: { readonly id: string; readonly key: string }
@@ -49,11 +51,11 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  await Promise.all(createdIds.map(deleteKey))
+  await Promise.all(Array.map(createdIds, deleteKey))
 })
 
 test("/health answers ok and the commit of this checkout", async () => {
-  const health = await run(Effect.flatMap(clientOf(url), (client) => client.health.check()))
+  const health = await run(clientOf(url).pipe(Effect.flatMap((client) => client.health.check())))
   expect(health).toEqual({ status: "ok", version })
 })
 
@@ -88,7 +90,9 @@ describe("/api/push", () => {
 
   test("ProxyClient.notify reaches Pushover with the Worker's credentials", async () => {
     await run(
-      Effect.flatMap(ProxyClient.make({ url, apiKey: pushKey.key }), (client) => client.notify(`Live test of ${version}`, { title: "proxy test:live" }))
+      ProxyClient.make({ url, apiKey: pushKey.key }).pipe(
+        Effect.flatMap((client) => client.notify(`Live test of ${version}`, { title: "proxy test:live" }))
+      )
     )
   })
 })

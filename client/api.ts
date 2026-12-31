@@ -4,16 +4,18 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchem
 import { MAX_BACKUP_NAME_LENGTH, MAX_SNAPSHOT_BYTES } from "./constants.ts"
 
 // Any failure behind the proxy: an upstream error, its credentials missing on the Worker, or the Worker unreachable.
-export class ProxyError extends Schema.TaggedError<ProxyError>()("ProxyError", { message: Schema.String }, { httpApiStatus: 502 }) {}
+export class ProxyError extends Schema.TaggedError<ProxyError, { readonly brand: unique symbol }>()("ProxyError", { message: Schema.String }, { httpApiStatus: 502 }) {}
 
 // The Worker refused the request to cap spending on the upstream apis, or on backups.
-export class RateLimited extends Schema.TaggedError<RateLimited>()("RateLimited", { message: Schema.String }, { httpApiStatus: 429 }) {}
+export class RateLimited extends Schema.TaggedError<RateLimited, { readonly brand: unique symbol }>()("RateLimited", { message: Schema.String }, { httpApiStatus: 429 }) {}
 
 // Refused: a snapshot must carry at least one byte.
-export class EmptySnapshot extends Schema.TaggedError<EmptySnapshot>()("EmptySnapshot", { name: Schema.String }, { httpApiStatus: 400 }) {}
+// oxlint-disable-next-line effecttsgo/error-payload-shadows-name -- wire payload kept as `name` for existing consumers
+export class EmptySnapshot extends Schema.TaggedError<EmptySnapshot, { readonly brand: unique symbol }>()("EmptySnapshot", { name: Schema.String }, { httpApiStatus: 400 }) {}
 
 // No snapshot by that id under that backup name, for the calling key's name.
-export class SnapshotNotFound extends Schema.TaggedError<SnapshotNotFound>()("SnapshotNotFound", { name: Schema.String, id: Schema.String }, { httpApiStatus: 404 }) {}
+// oxlint-disable-next-line effecttsgo/error-payload-shadows-name -- wire payload kept as `name` for existing consumers
+export class SnapshotNotFound extends Schema.TaggedError<SnapshotNotFound, { readonly brand: unique symbol }>()("SnapshotNotFound", { name: Schema.String, id: Schema.String }, { httpApiStatus: 404 }) {}
 
 // Mirrors ImageOptions from effect-lib/openai-image.
 export const ImageOptions = Schema.Struct({

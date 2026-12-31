@@ -16,7 +16,7 @@ const toKeysCommandError = (error: { readonly message: string }) => new KeysComm
 // `create --keyring NAME` saves the key in the OS keyring effect-lib apps share, instead of printing it; `passkey-auth vault move NAME` then takes it into the vault.
 const keys = keysCommand({
   api: ProxyApi,
-  url: ProxyUrl.resolve.pipe(Effect.map(Redacted.value), Effect.mapError(toKeysCommandError)),
+  url: ProxyUrl.resolve.pipe(Effect.mapBoth({ onSuccess: Redacted.value, onFailure: toKeysCommandError })),
   adminKey: ProxyAdminApiKey.resolve.pipe(Effect.mapError(toKeysCommandError)),
   keyring: Credentials.defaultKeyring(),
 })

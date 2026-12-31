@@ -1,13 +1,6 @@
 {
+  "extends": "ts-lint/tsconfig",
   "compilerOptions": {
-    "allowImportingTsExtensions": true,
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "noEmit": true,
-    "noUncheckedIndexedAccess": true,
-    "skipLibCheck": true,
-    "strict": true,
-    "target": "ESNext",
     "types": [
       "bun"
     ],

@@ -33,7 +33,7 @@ export class ProxyClient extends Context.Service<
     readonly listSnapshots: (name: string) => Effect.Effect<ReadonlyArray<Snapshot>, CallError>
     readonly downloadSnapshot: (name: string, id: string) => Effect.Effect<Uint8Array, CallError | SnapshotNotFound>
   }
->()("proxy/ProxyClient") {
+>()("proxy-client/ProxyClient") {
   // What the options leave out comes from the ConfigProvider (the environment in Bun, the env in a Worker): PROXY_API_KEY,
   // and PROXY_URL, else the URL built into the client.
   static readonly layer = (options?: ProxyClientOptions): Layer.Layer<ProxyClient, ProxyError> =>
@@ -58,8 +58,7 @@ const resolveUrl = (url: Option.Option<string>) =>
   Option.match(url, {
     onNone: () =>
       Config.option(Config.String("PROXY_URL")).pipe(
-        Effect.mapError(toProxyError),
-        Effect.map(Option.orElse(() => builtInUrl)),
+        Effect.mapBoth({ onSuccess: Option.orElse(() => builtInUrl), onFailure: toProxyError }),
         Effect.flatMap(Option.match({ onNone: () => Effect.fail(noUrl), onSome: Effect.succeed }))
       ),
     onSome: Effect.succeed,
