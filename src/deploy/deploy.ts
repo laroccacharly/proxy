@@ -10,4 +10,20 @@ import * as Push from "effect-lib/push"
 import { LakeUrl, ProxyAdminApiKey, ProxyLakeApiKey } from "../credentials.ts"
 import { version } from "../version.ts"
 
-Deploy.run({ app: "proxy", url: "PROXY_URL", secrets: [ProxyAdminApiKey, Push.AppToken, Push.UserKey, OpenAIImage.ApiKey, LakeUrl, ProxyLakeApiKey], build: ["bun", "run", "pack:client"] }, { version })
+Deploy.run(
+  {
+    app: "proxy",
+    verification: Deploy.Cloudflare.workerHealth("PROXY_URL"),
+    secrets: [
+      ...Deploy.Cloudflare.deploySecrets(),
+      ProxyAdminApiKey,
+      Push.AppToken,
+      Push.UserKey,
+      OpenAIImage.ApiKey,
+      LakeUrl,
+      ProxyLakeApiKey,
+    ],
+    build: ["bun", "run", "pack:client"],
+  },
+  { version }
+)
