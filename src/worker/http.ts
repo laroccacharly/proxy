@@ -32,12 +32,16 @@ export const backupsRateLimitGuard = (isWithinRateLimit: Effect.Effect<boolean>)
   Layer.succeed(BackupsRateLimitGuard, BackupsRateLimitGuard.of(refuseOverLimit(isWithinRateLimit, "backups")))
 
 // The admin routes, the Bearer middleware and its scopes; keys look like pxy_<43 characters>.
-const apiKeyAuth = ApiKeyAuth.layer(ProxyApi, { adminKey: Config.Redacted("PROXY_ADMIN_API_KEY"), prefix: "pxy_", scopes: ["push", "images", "backups"] })
+const apiKeyAuth = ApiKeyAuth.layer(ProxyApi, {
+  adminKey: Config.Redacted("PROXY_ADMIN_API_KEY"),
+  prefix: "pxy_",
+  scopes: ["push", "images", "backups"],
+})
 
 const healthHandlers = HttpApiBuilder.group(ProxyApi, "health", (handlers) =>
   Config.String("DEPLOY_VERSION").pipe(
-    Effect.map((version) => handlers.handle("check", () => Effect.succeed({ status: "ok" as const, version })))
-  )
+    Effect.map((version) => handlers.handle("check", () => Effect.succeed({ status: "ok" as const, version }))),
+  ),
 )
 
 interface PushPayload {
@@ -78,7 +82,9 @@ const cmailFailureDetail = (error: CmailError) => {
 const sendPushEmail = (cmail: Cmail["Service"], keyName: string, payload: PushPayload) =>
   cmail.notify({ title: emailTitle(keyName, payload.title), body: payload.message }).pipe(
     Effect.asVoid,
-    Effect.catch((error) => Effect.logWarning(`push email by ${keyName}: not sent via cmail, ${cmailFailureDetail(error)}`))
+    Effect.catch((error) =>
+      Effect.logWarning(`push email by ${keyName}: not sent via cmail, ${cmailFailureDetail(error)}`),
+    ),
   )
 
 const pushHandlers = HttpApiBuilder.group(ProxyApi, "push", (handlers) =>
@@ -98,34 +104,37 @@ const pushHandlers = HttpApiBuilder.group(ProxyApi, "push", (handlers) =>
           if (payload.email === true) {
             yield* background.run(sendPushEmail(cmail, key.name, payload))
           }
-        })
+        }),
       )
-  })
+  }),
 )
 
 const imagesHandlers = HttpApiBuilder.group(ProxyApi, "images", (handlers) =>
   Effect.gen(function* imagesHandlers() {
     const images = yield* OpenAIImage.OpenAIImage
     return handlers.handle("generate", ({ payload }) =>
-      logCall("POST /api/images/generate").pipe(Effect.andThen(images.generate(payload.prompt, payload.options)), Effect.mapError(toProxyError))
+      logCall("POST /api/images/generate").pipe(
+        Effect.andThen(images.generate(payload.prompt, payload.options)),
+        Effect.mapError(toProxyError),
+      ),
     )
-  })
+  }),
 )
 
 const pushLayer = Layer.effect(
   Push.Push,
   Config.String("PUSH_ORIGIN").pipe(
     Config.withDefault(Push.ORIGIN),
-    Effect.flatMap((origin) => Push.make({ origin }))
-  )
+    Effect.flatMap((origin) => Push.make({ origin })),
+  ),
 )
 
 const openaiLayer = Layer.effect(
   OpenAIImage.OpenAIImage,
   Config.String("OPENAI_ORIGIN").pipe(
     Config.withDefault(OpenAIImage.ORIGIN),
-    Effect.flatMap((origin) => OpenAIImage.make({ origin }))
-  )
+    Effect.flatMap((origin) => OpenAIImage.make({ origin })),
+  ),
 )
 
 const lakeLayer = Layer.effect(
@@ -134,19 +143,24 @@ const lakeLayer = Layer.effect(
     const url = yield* Config.String("LAKE_URL")
     const apiKey = yield* Config.Redacted("PROXY_LAKE_API_KEY")
     return yield* makeLakeClient({ url, apiKey })
-  })
+  }),
 )
 
 // The upstreams, with their credentials from the Worker's env only; PUSH_ORIGIN, OPENAI_ORIGIN and CMAIL_ORIGIN
 // (or CMAIL_URL) point them elsewhere, as tests do.
 const upstreams = Layer.mergeAll(pushLayer, openaiLayer, lakeLayer, Cmail.layer(), SecureRandom.layerWebCrypto).pipe(
-  Layer.provide([Credentials.envOnlyLayer, FetchHttpClient.layer])
+  Layer.provide([Credentials.envOnlyLayer, FetchHttpClient.layer]),
 )
 
 // ProxyApi's routes; needs the database's SqlClient, both rate limit guards, the Background, the BackupBucket, and PROXY_ADMIN_API_KEY,
 // DEPLOY_VERSION, the upstreams' credentials and Lake's in the Config.
-export const routes = HttpApiBuilder.layer(ProxyApi).pipe(Layer.provide([healthHandlers, pushHandlers, imagesHandlers, backupsHandlers]), Layer.provide([apiKeyAuth, upstreams]))
+export const routes = HttpApiBuilder.layer(ProxyApi).pipe(
+  Layer.provide([healthHandlers, pushHandlers, imagesHandlers, backupsHandlers]),
+  Layer.provide([apiKeyAuth, upstreams]),
+)
 
 // Failures the API doesn't encode itself, such as an unknown route, as responses.
 export const respondToFailures = <E, R>(handle: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
-  handle.pipe(Effect.catchCause((cause) => HttpServerError.causeResponse(cause).pipe(Effect.map(([response]) => response))))
+  handle.pipe(
+    Effect.catchCause((cause) => HttpServerError.causeResponse(cause).pipe(Effect.map(([response]) => response))),
+  )

@@ -6,9 +6,14 @@ import { toProxyError } from "./calls.ts"
 
 type Client = Cloudflare.R2.ReadWriteBucketClient
 
-const storedObject = (object: Cloudflare.R2.R2Object): StoredObject => ({ key: object.key, size: object.size, uploaded: object.uploaded.getTime() })
+const storedObject = (object: Cloudflare.R2.R2Object): StoredObject => ({
+  key: object.key,
+  size: object.size,
+  uploaded: object.uploaded.getTime(),
+})
 
-const cursorOptions = (cursor: Option.Option<string>) => Option.match(cursor, { onNone: () => ({}), onSome: (after) => ({ cursor: after }) })
+const cursorOptions = (cursor: Option.Option<string>) =>
+  Option.match(cursor, { onNone: () => ({}), onSome: (after) => ({ cursor: after }) })
 
 const nextCursor = (page: Cloudflare.R2.Objects): Option.Option<string> => {
   if (page.truncated) {
@@ -20,7 +25,7 @@ const nextCursor = (page: Cloudflare.R2.Objects): Option.Option<string> => {
 // R2 returns a page at a time; this follows the cursor to the end.
 const listAll = Effect.fn("r2.listAll")(function* listAll(
   client: Client,
-  prefix: string
+  prefix: string,
 ): Effect.fn.Return<Array<StoredObject>, Cloudflare.R2.R2Error, RuntimeContext> {
   const objects: Array<StoredObject> = []
   let cursor = Option.none<string>()
@@ -36,14 +41,17 @@ const listAll = Effect.fn("r2.listAll")(function* listAll(
 export const r2BackupBucket = (client: Client, runtime: Context.Context<RuntimeContext>) =>
   BackupBucket.of({
     put: (key, body, size) =>
-      client.put(key, body, { contentLength: size }).pipe(Effect.mapBoth({ onSuccess: storedObject, onFailure: toProxyError }), Effect.provide(runtime)),
+      client
+        .put(key, body, { contentLength: size })
+        .pipe(Effect.mapBoth({ onSuccess: storedObject, onFailure: toProxyError }), Effect.provide(runtime)),
     list: (prefix) => listAll(client, prefix).pipe(Effect.mapError(toProxyError), Effect.provide(runtime)),
     get: (key) =>
       client.get(key).pipe(
         Effect.mapBoth({
-          onSuccess: (object) => Option.map(Option.fromNullOr(object), (found) => found.body.pipe(Stream.mapError(toProxyError))),
+          onSuccess: (object) =>
+            Option.map(Option.fromNullOr(object), (found) => found.body.pipe(Stream.mapError(toProxyError))),
           onFailure: toProxyError,
         }),
-        Effect.provide(runtime)
+        Effect.provide(runtime),
       ),
   })

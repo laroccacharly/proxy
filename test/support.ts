@@ -17,7 +17,11 @@ export const runKeys = async (url: string, adminKey: string, args: ReadonlyArray
     stdout: "pipe",
     stderr: "pipe",
   })
-  const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ])
   return { stdout: String.trim(stdout), stderr, exitCode }
 }
 
@@ -35,11 +39,17 @@ export const clientOf = (url: string, credentials: { readonly key?: string; read
 
 // `run` and `outcome`, sending the calls through `http`.
 export const runnersOver = (http: Layer.Layer<HttpClient.HttpClient>) => {
-  const run = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) => Effect.runPromise(effect.pipe(Effect.provide(http)))
+  const run = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(http)))
 
   // The tag of the error `effect` fails with, or `ok`.
   const outcome = <A, E extends { readonly _tag: string }>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
-    run(effect.pipe(Effect.as("ok"), Effect.catch((error) => Effect.succeed(error._tag))))
+    run(
+      effect.pipe(
+        Effect.as("ok"),
+        Effect.catch((error) => Effect.succeed(error._tag)),
+      ),
+    )
 
   return { run, outcome }
 }

@@ -13,5 +13,5 @@ export default Alchemy.Stack(
   Effect.gen(function* stack() {
     const worker = yield* Worker
     return { url: worker.url }
-  })
+  }),
 )

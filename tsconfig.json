@@ -1,21 +1,8 @@
 {
   "extends": "ts-lint/tsconfig",
   "compilerOptions": {
-    "types": [
-      "bun"
-    ],
-    "lib": [
-      "ESNext",
-      "DOM",
-      "DOM.Iterable"
-    ]
+    "types": ["bun"],
+    "lib": ["ESNext", "DOM", "DOM.Iterable"]
   },
-  "include": [
-    "client/**/*.ts",
-    "src/**/*.ts",
-    "test/**/*.ts",
-    "scripts/**/*.ts",
-    "alchemy.run.ts",
-    "oxlint.config.ts"
-  ]
+  "include": ["client/**/*.ts", "src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "alchemy.run.ts", "oxlint.config.ts"]
 }

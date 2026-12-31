@@ -20,7 +20,7 @@ const { url, adminKey } = await Effect.runPromise(
     const resolvedUrl = yield* ProxyUrl.resolve
     const resolvedAdminKey = yield* ProxyAdminApiKey.resolve
     return { url: Redacted.value(resolvedUrl), adminKey: Redacted.value(resolvedAdminKey) }
-  }).pipe(Effect.provide(Credentials.layer(Credentials.defaultKeyring())))
+  }).pipe(Effect.provide(Credentials.layer(Credentials.defaultKeyring()))),
 )
 
 // What `bun run deploy` gave the Worker as DEPLOY_VERSION, when it deployed this checkout.
@@ -33,14 +33,19 @@ const createdIds: Array<string> = []
 
 const createKey = async (scope: "push" | "images") => {
   const created = await run(
-    clientOf(url, { admin: adminKey }).pipe(Effect.flatMap((client) => client.apiKeys.create({ payload: { name: keyName(scope), scopes: [scope] } })))
+    clientOf(url, { admin: adminKey }).pipe(
+      Effect.flatMap((client) => client.apiKeys.create({ payload: { name: keyName(scope), scopes: [scope] } })),
+    ),
   )
   createdIds.push(created.id)
   return created
 }
 
 // `NotFound` when the test deleted it already.
-const deleteKey = (id: string) => outcome(clientOf(url, { admin: adminKey }).pipe(Effect.flatMap((client) => client.apiKeys.delete({ params: { id } }))))
+const deleteKey = (id: string) =>
+  outcome(
+    clientOf(url, { admin: adminKey }).pipe(Effect.flatMap((client) => client.apiKeys.delete({ params: { id } }))),
+  )
 
 let pushKey: { readonly id: string; readonly key: string }
 let imagesKey: { readonly id: string; readonly key: string }
@@ -91,8 +96,8 @@ describe("/api/push", () => {
   test("ProxyClient.notify reaches Pushover with the Worker's credentials", async () => {
     await run(
       ProxyClient.make({ url, apiKey: pushKey.key }).pipe(
-        Effect.flatMap((client) => client.notify(`Live test of ${version}`, { title: "proxy test:live" }))
-      )
+        Effect.flatMap((client) => client.notify(`Live test of ${version}`, { title: "proxy test:live" })),
+      ),
     )
   })
 })

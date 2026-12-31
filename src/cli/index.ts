@@ -23,10 +23,14 @@ const keys = keysCommand({
 
 const proxy = Command.make("proxy").pipe(
   Command.withDescription("Typed proxy on a Cloudflare Worker that holds the upstream api keys"),
-  Command.withSubcommands([keys, ...consumerCredentials.commands])
+  Command.withSubcommands([keys, ...consumerCredentials.commands]),
 )
 
 // The Worker resolves through Cloudflare DNS, so `proxy keys` reaches a domain the deploy just created.
-const MainLive = Layer.mergeAll(BunServices.layer, CloudflareDns.layer(), consumerCredentials.layer(Credentials.defaultKeyring()))
+const MainLive = Layer.mergeAll(
+  BunServices.layer,
+  CloudflareDns.layer(),
+  consumerCredentials.layer(Credentials.defaultKeyring()),
+)
 
 BunRuntime.runMain(Command.run(proxy, { version }).pipe(Effect.provide(MainLive)))

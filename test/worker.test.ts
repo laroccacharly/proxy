@@ -6,7 +6,22 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { BunServices } from "@effect/platform-bun"
 import { SqliteClient } from "@effect/sql-sqlite-bun"
-import { Array, Clock, ConfigProvider, DateTime, Effect, FileSystem, Layer, Logger, Option, Order, Path, pipe, Stream, String } from "effect"
+import {
+  Array,
+  Clock,
+  ConfigProvider,
+  DateTime,
+  Effect,
+  FileSystem,
+  Layer,
+  Logger,
+  Option,
+  Order,
+  Path,
+  pipe,
+  Stream,
+  String,
+} from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/http"
 import { SqlClient } from "effect/sql"
 import type { NewEvent } from "lake-client"
@@ -33,14 +48,16 @@ const migrationStatements = await Effect.runPromise(
     const path = yield* Path.Path
     const files = yield* fs.readDirectory(migrationsDir)
     const sorted = Array.sort(files, Order.String)
-    const contents = yield* Effect.forEach(sorted, (name) => fs.readFileString(path.join(migrationsDir, name)), { concurrency: 1 })
+    const contents = yield* Effect.forEach(sorted, (name) => fs.readFileString(path.join(migrationsDir, name)), {
+      concurrency: 1,
+    })
     return pipe(
       contents,
       Array.flatMap((content) => String.split(/;\n/u)(content)),
       Array.map(String.trim),
-      Array.filter((statement) => statement !== "")
+      Array.filter((statement) => statement !== ""),
     )
-  }).pipe(Effect.provide(BunServices.layer))
+  }).pipe(Effect.provide(BunServices.layer)),
 )
 
 const migratedSqlite = Layer.effectDiscard(
@@ -49,7 +66,7 @@ const migratedSqlite = Layer.effectDiscard(
     for (const statement of migrationStatements) {
       yield* sql.unsafe(statement)
     }
-  })
+  }),
 ).pipe(Layer.provideMerge(SqliteClient.layer({ filename: ":memory:" })))
 
 // Answers like Pushover, and keeps what it gets; `rejecting` makes it refuse with `status: 0` and its reasons.
@@ -75,7 +92,11 @@ const pushover = Bun.serve({
 
 // Answers like OpenAI Images: a base64 PNG, or a 500 for the prompt "fail"; keeps the bearer and the prompt it gets.
 const fakeOpenAI = {
-  received: [] as Array<{ readonly authorization: Option.Option<string>; readonly prompt: string; readonly size: string }>,
+  received: [] as Array<{
+    readonly authorization: Option.Option<string>
+    readonly prompt: string
+    readonly size: string
+  }>,
 }
 const openai = Bun.serve({
   port: 0,
@@ -84,7 +105,11 @@ const openai = Bun.serve({
     "/v1/images/generations": {
       POST: async (request) => {
         const body = (await request.json()) as { prompt: string; size: string }
-        fakeOpenAI.received.push({ authorization: Option.fromNullOr(request.headers.get("authorization")), prompt: body.prompt, size: body.size })
+        fakeOpenAI.received.push({
+          authorization: Option.fromNullOr(request.headers.get("authorization")),
+          prompt: body.prompt,
+          size: body.size,
+        })
         if (body.prompt === "fail") {
           return Response.json({ error: { message: "upstream exploded" } }, { status: 500 })
         }
@@ -108,7 +133,10 @@ const lake = Bun.serve({
         if (fakeLake.down) {
           return new Response("down", { status: 503 })
         }
-        fakeLake.received.push({ authorization: Option.fromNullOr(request.headers.get("authorization")), event: await request.json() })
+        fakeLake.received.push({
+          authorization: Option.fromNullOr(request.headers.get("authorization")),
+          event: await request.json(),
+        })
         return Response.json({ ids: ["01JB0000000000000000000000"] })
       },
     },
@@ -117,7 +145,11 @@ const lake = Bun.serve({
 
 // Answers like cmail's POST /api/email/notify, and keeps the bearer and payload it gets; `down` makes it answer 503.
 const fakeCmail = {
-  received: [] as Array<{ readonly authorization: Option.Option<string>; readonly title: string; readonly body: string }>,
+  received: [] as Array<{
+    readonly authorization: Option.Option<string>
+    readonly title: string
+    readonly body: string
+  }>,
   down: false,
 }
 const cmail = Bun.serve({
@@ -130,10 +162,20 @@ const cmail = Bun.serve({
           return new Response("down", { status: 503 })
         }
         const payload = (await request.json()) as { readonly title: string; readonly body: string }
-        fakeCmail.received.push({ authorization: Option.fromNullOr(request.headers.get("authorization")), title: payload.title, body: payload.body })
+        fakeCmail.received.push({
+          authorization: Option.fromNullOr(request.headers.get("authorization")),
+          title: payload.title,
+          body: payload.body,
+        })
         return Response.json(
-          { id: 1, messageId: "<test@cmail.example>", to: "owner@example.com", from: "notify@example.com", title: payload.title },
-          { status: 201 }
+          {
+            id: 1,
+            messageId: "<test@cmail.example>",
+            to: "owner@example.com",
+            from: "notify@example.com",
+            title: payload.title,
+          },
+          { status: 201 },
         )
       },
     },
@@ -160,13 +202,22 @@ const workerEnv = {
 const fakeBucket = () => {
   const objects = new Map<string, { readonly bytes: Uint8Array; readonly uploaded: number }>()
   const fail = (message: string) => Effect.fail(new ProxyError({ message }))
-  const storedObject = ([key, { bytes, uploaded }]: [string, { readonly bytes: Uint8Array; readonly uploaded: number }]): StoredObject => ({
+  const storedObject = ([key, { bytes, uploaded }]: [
+    string,
+    { readonly bytes: Uint8Array; readonly uploaded: number },
+  ]): StoredObject => ({
     key,
     size: bytes.byteLength,
     uploaded,
   })
-  const put = Effect.fn("fakeBucket.put")(function* put(key: string, body: Stream.Stream<Uint8Array, ProxyError>, size: number) {
-    const bytes = yield* Stream.mkUint8Array(body).pipe(Effect.mapError(() => new ProxyError({ message: "body failed" })))
+  const put = Effect.fn("fakeBucket.put")(function* put(
+    key: string,
+    body: Stream.Stream<Uint8Array, ProxyError>,
+    size: number,
+  ) {
+    const bytes = yield* Stream.mkUint8Array(body).pipe(
+      Effect.mapError(() => new ProxyError({ message: "body failed" })),
+    )
     if (bytes.byteLength !== size) {
       return yield* fail(`declared ${size} bytes, sent ${bytes.byteLength}`)
     }
@@ -188,11 +239,12 @@ const fakeBucket = () => {
             pipe(
               [...objects],
               Array.filter(([key]) => String.startsWith(prefix)(key)),
-              Array.map(storedObject)
-            )
+              Array.map(storedObject),
+            ),
           ),
-        get: (key) => Effect.sync(() => Option.map(Option.fromUndefinedOr(objects.get(key)), ({ bytes }) => Stream.make(bytes))),
-      })
+        get: (key) =>
+          Effect.sync(() => Option.map(Option.fromUndefinedOr(objects.get(key)), ({ bytes }) => Stream.make(bytes))),
+      }),
     ),
   }
 }
@@ -214,7 +266,10 @@ interface TestWorker {
 }
 
 // A fresh database and bucket each, and rate limits that let everything through, or nothing.
-const startWorker = (options: { readonly withinRateLimit: boolean; readonly withinBackupsRateLimit?: boolean }): TestWorker => {
+const startWorker = (options: {
+  readonly withinRateLimit: boolean
+  readonly withinBackupsRateLimit?: boolean
+}): TestWorker => {
   let rateLimitCalls = 0
   const isWithinRateLimit = Effect.sync(() => {
     rateLimitCalls++
@@ -233,8 +288,11 @@ const startWorker = (options: { readonly withinRateLimit: boolean; readonly with
   const background = Layer.succeed(
     Background,
     Background.of({
-      run: (effect) => Effect.context().pipe(Effect.flatMap((context) => Effect.sync(() => pending.push(Effect.runPromiseWith(context)(effect))))),
-    })
+      run: (effect) =>
+        Effect.context().pipe(
+          Effect.flatMap((context) => Effect.sync(() => pending.push(Effect.runPromiseWith(context)(effect)))),
+        ),
+    }),
   )
   const { handler, dispose } = HttpRouter.toWebHandler(
     routes.pipe(
@@ -247,9 +305,9 @@ const startWorker = (options: { readonly withinRateLimit: boolean; readonly with
         HttpServer.layerServices,
       ]),
       Layer.provide(Logger.layer([captureWarnings])),
-      Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(workerEnv)))
+      Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(workerEnv))),
     ),
-    { disableLogger: true }
+    { disableLogger: true },
   )
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (request) => handler(request) })
   return {
@@ -273,16 +331,21 @@ const startWorker = (options: { readonly withinRateLimit: boolean; readonly with
   }
 }
 
-const runKeys = (worker: TestWorker, args: ReadonlyArray<string>, adminKey = ADMIN_API_KEY) => runSupportKeys(worker.url, adminKey, args)
+const runKeys = (worker: TestWorker, args: ReadonlyArray<string>, adminKey = ADMIN_API_KEY) =>
+  runSupportKeys(worker.url, adminKey, args)
 
-const clientOf = (worker: TestWorker, credentials: { readonly key?: string; readonly admin?: string } = {}) => clientAt(worker.url, credentials)
+const clientOf = (worker: TestWorker, credentials: { readonly key?: string; readonly admin?: string } = {}) =>
+  clientAt(worker.url, credentials)
 
-const checkPush = (worker: TestWorker, credentials: { readonly key?: string; readonly admin?: string }) => checkPushAt(worker.url, credentials)
+const checkPush = (worker: TestWorker, credentials: { readonly key?: string; readonly admin?: string }) =>
+  checkPushAt(worker.url, credentials)
 
 const createKey = (worker: TestWorker, name: string, scopes: readonly [string, ...Array<string>]) =>
-  run(clientOf(worker, { admin: ADMIN_API_KEY }).pipe(Effect.flatMap((client) => client.apiKeys.create({ payload: { name, scopes } })))).then(
-    (created) => created.key
-  )
+  run(
+    clientOf(worker, { admin: ADMIN_API_KEY }).pipe(
+      Effect.flatMap((client) => client.apiKeys.create({ payload: { name, scopes } })),
+    ),
+  ).then((created) => created.key)
 
 let worker: TestWorker
 
@@ -347,7 +410,9 @@ describe("proxy keys", () => {
     const created = await runKeys(worker, ["create", "x", "--scope", "push", "--scope", "images", "--scope", "backups"])
     expect(created.exitCode).toBe(0)
     const refused = await outcome(
-      clientOf(worker, { admin: ADMIN_API_KEY }).pipe(Effect.flatMap((client) => client.apiKeys.create({ payload: { name: "x", scopes: ["mail"] } })))
+      clientOf(worker, { admin: ADMIN_API_KEY }).pipe(
+        Effect.flatMap((client) => client.apiKeys.create({ payload: { name: "x", scopes: ["mail"] } })),
+      ),
     )
     expect(refused).toBe("UnknownScope")
   })
@@ -373,23 +438,34 @@ describe("/api/push", () => {
   test("the two kinds of key are never interchangeable", async () => {
     const key = await createKey(worker, "laptop", ["all"])
     expect(await outcome(checkPush(worker, { key: ADMIN_API_KEY }))).toBe("Unauthorized")
-    const listedWithConsumerKey = clientOf(worker, { admin: key }).pipe(Effect.flatMap((client) => client.apiKeys.list({ query: {} })))
+    const listedWithConsumerKey = clientOf(worker, { admin: key }).pipe(
+      Effect.flatMap((client) => client.apiKeys.list({ query: {} })),
+    )
     expect(await outcome(listedWithConsumerKey)).toBe("Unauthorized")
   })
 })
 
 describe("ProxyClient.notify", () => {
   const notify = (apiKey: string, message: string, options?: { readonly title?: string; readonly email?: boolean }) =>
-    ProxyClient.use((client) => client.notify(message, options)).pipe(Effect.provide(ProxyClient.layer({ url: worker.url, apiKey })))
+    ProxyClient.use((client) => client.notify(message, options)).pipe(
+      Effect.provide(ProxyClient.layer({ url: worker.url, apiKey })),
+    )
 
   const notifyOutcome = (apiKey: string, options?: { readonly title?: string; readonly email?: boolean }) =>
-    Effect.runPromise(notify(apiKey, "hi", options).pipe(Effect.as("ok"), Effect.catch((error) => Effect.succeed(error._tag))))
+    Effect.runPromise(
+      notify(apiKey, "hi", options).pipe(
+        Effect.as("ok"),
+        Effect.catch((error) => Effect.succeed(error._tag)),
+      ),
+    )
 
   test("the fake Pushover gets the message, the title, and the Worker's token and user key", async () => {
     const key = await createKey(worker, "laptop", ["push"])
     fakePushover.received = []
     await Effect.runPromise(notify(key, "build done", { title: "ci" }))
-    expect(fakePushover.received).toEqual([{ token: PUSH_APP_TOKEN, user: PUSH_USER_KEY, message: "build done", title: "ci" }])
+    expect(fakePushover.received).toEqual([
+      { token: PUSH_APP_TOKEN, user: PUSH_USER_KEY, message: "build done", title: "ci" },
+    ])
   })
 
   test("layer() reads PROXY_URL and PROXY_API_KEY from the environment", async () => {
@@ -397,8 +473,14 @@ describe("ProxyClient.notify", () => {
     fakePushover.received = []
     await Effect.runPromise(
       ProxyClient.use((client) => client.notify("from the env")).pipe(
-        Effect.provide(ProxyClient.layer().pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ PROXY_URL: worker.url, PROXY_API_KEY: key })))))
-      )
+        Effect.provide(
+          ProxyClient.layer().pipe(
+            Layer.provide(
+              ConfigProvider.layer(ConfigProvider.fromUnknown({ PROXY_URL: worker.url, PROXY_API_KEY: key })),
+            ),
+          ),
+        ),
+      ),
     )
     expect(Array.map(fakePushover.received, ({ message }) => message)).toEqual(["from the env"])
   })
@@ -407,7 +489,11 @@ describe("ProxyClient.notify", () => {
     const painter = await createKey(worker, "painter", ["images"])
     const revoked = await createKey(worker, "old", ["push"])
     const { id } = await run(checkPush(worker, { key: revoked }))
-    await run(clientOf(worker, { admin: ADMIN_API_KEY }).pipe(Effect.flatMap((client) => client.apiKeys.revoke({ params: { id } }))))
+    await run(
+      clientOf(worker, { admin: ADMIN_API_KEY }).pipe(
+        Effect.flatMap((client) => client.apiKeys.revoke({ params: { id } })),
+      ),
+    )
     fakePushover.received = []
     expect(await notifyOutcome("pxy_not-a-key")).toBe("Unauthorized")
     expect(await notifyOutcome(revoked)).toBe("Unauthorized")
@@ -435,7 +521,13 @@ describe("ProxyClient.notify", () => {
     expect(fakeLake.received).toEqual([
       {
         authorization: Option.some(`Bearer ${LAKE_API_KEY}`),
-        event: { source: "proxy", type: "push.sent", occurred_at: expect.any(Number), subject: "recorder", data: { message: "deployed", title: "ci" } },
+        event: {
+          source: "proxy",
+          type: "push.sent",
+          occurred_at: expect.any(Number),
+          subject: "recorder",
+          data: { message: "deployed", title: "ci" },
+        },
       },
     ])
     expect(fakeLake.received[0]?.event.occurred_at).toBeGreaterThanOrEqual(before)
@@ -482,7 +574,9 @@ describe("ProxyClient.notify", () => {
     fakeLake.received = []
     await Effect.runPromise(notify(key, "host silent", { title: "Pulse: host silent", email: true }))
     await worker.settled()
-    expect(fakePushover.received).toEqual([{ token: PUSH_APP_TOKEN, user: PUSH_USER_KEY, message: "host silent", title: "Pulse: host silent" }])
+    expect(fakePushover.received).toEqual([
+      { token: PUSH_APP_TOKEN, user: PUSH_USER_KEY, message: "host silent", title: "Pulse: host silent" },
+    ])
     expect(fakeCmail.received).toEqual([
       { authorization: Option.some(`Bearer ${CMAIL_API_KEY}`), title: "Pulse: host silent", body: "host silent" },
     ])
@@ -504,7 +598,11 @@ describe("ProxyClient.notify", () => {
     await Effect.runPromise(notify(key, "blank title", { title: "   ", email: true }))
     await worker.settled()
     expect(fakeCmail.received).toEqual([
-      { authorization: Option.some(`Bearer ${CMAIL_API_KEY}`), title: "Push notification (cron)", body: "job finished" },
+      {
+        authorization: Option.some(`Bearer ${CMAIL_API_KEY}`),
+        title: "Push notification (cron)",
+        body: "job finished",
+      },
       { authorization: Option.some(`Bearer ${CMAIL_API_KEY}`), title: "Push notification (cron)", body: "blank title" },
     ])
   })
@@ -521,7 +619,10 @@ describe("ProxyClient.notify", () => {
     expect(pushed).toBe("ok")
     expect(Array.map(fakePushover.received, ({ message }) => message)).toEqual(["hi"])
     expect(
-      Array.some(worker.warnings(), (line) => String.includes("not sent via cmail")(line) && String.includes("Status (503)")(line))
+      Array.some(
+        worker.warnings(),
+        (line) => String.includes("not sent via cmail")(line) && String.includes("Status (503)")(line),
+      ),
     ).toBe(true)
   })
 
@@ -540,9 +641,13 @@ describe("ProxyClient.notify", () => {
   test("with no url, no PROXY_URL and none built in, the client fails with a ProxyError naming PROXY_URL", async () => {
     const error = await Effect.runPromise(
       ProxyClient.use((client) => client.notify("hi")).pipe(
-        Effect.provide(ProxyClient.layer({ apiKey: "pxy_x" }).pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))))),
-        Effect.flip
-      )
+        Effect.provide(
+          ProxyClient.layer({ apiKey: "pxy_x" }).pipe(
+            Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+          ),
+        ),
+        Effect.flip,
+      ),
     )
     expect(error._tag).toBe("ProxyError")
     expect(error.message).toContain("PROXY_URL")
@@ -552,8 +657,8 @@ describe("ProxyClient.notify", () => {
     const error = await Effect.runPromise(
       ProxyClient.use((client) => client.notify("hi")).pipe(
         Effect.provide(ProxyClient.layer({ url: "http://127.0.0.1:1", apiKey: "pxy_x" })),
-        Effect.flip
-      )
+        Effect.flip,
+      ),
     )
     expect(error._tag).toBe("ProxyError")
   })
@@ -561,14 +666,18 @@ describe("ProxyClient.notify", () => {
 
 describe("ProxyClient.generateImage", () => {
   const generateImage = (apiKey: string, prompt: string) =>
-    ProxyClient.use((client) => client.generateImage(prompt, { aspect: "1:1" })).pipe(Effect.provide(ProxyClient.layer({ url: worker.url, apiKey })))
+    ProxyClient.use((client) => client.generateImage(prompt, { aspect: "1:1" })).pipe(
+      Effect.provide(ProxyClient.layer({ url: worker.url, apiKey })),
+    )
 
   test("the client gets the fake OpenAI's PNG, generated with the Worker's key", async () => {
     const key = await createKey(worker, "painter", ["images"])
     fakeOpenAI.received = []
     const png = await Effect.runPromise(generateImage(key, "a cat"))
     expect(new TextDecoder().decode(png)).toBe(FAKE_PNG)
-    expect(fakeOpenAI.received).toEqual([{ authorization: Option.some(`Bearer ${OPENAI_API_KEY}`), prompt: "a cat", size: "1024x1024" }])
+    expect(fakeOpenAI.received).toEqual([
+      { authorization: Option.some(`Bearer ${OPENAI_API_KEY}`), prompt: "a cat", size: "1024x1024" },
+    ])
   })
 
   test("an upstream failure is a ProxyError with OpenAI's message", async () => {
@@ -591,8 +700,10 @@ describe("ProxyClient backups", () => {
   const withClient = <A, E>(apiKey: string, use: (client: ProxyClient["Service"]) => Effect.Effect<A, E>) =>
     Effect.runPromise(ProxyClient.use(use).pipe(Effect.provide(ProxyClient.layer({ url: worker.url, apiKey }))))
 
-  const failureOf = <A, E extends { readonly _tag: string; readonly message: string }>(apiKey: string, use: (client: ProxyClient["Service"]) => Effect.Effect<A, E>) =>
-    withClient(apiKey, (client) => Effect.flip(use(client)))
+  const failureOf = <A, E extends { readonly _tag: string; readonly message: string }>(
+    apiKey: string,
+    use: (client: ProxyClient["Service"]) => Effect.Effect<A, E>,
+  ) => withClient(apiKey, (client) => Effect.flip(use(client)))
 
   const bytesOf = (text: string) => new TextEncoder().encode(text)
 
@@ -644,7 +755,9 @@ describe("ProxyClient backups", () => {
     worker.putRawBackupObject("backups/messy/../20261218T123501123Z-1a2b3c4d", bytesOf("junk"))
 
     expect(await withClient(key, (client) => client.listSnapshots("notes"))).toEqual([valid])
-    expect(await withClient(key, (client) => client.listBackups)).toEqual([{ name: "notes", snapshots: 1, bytes: 2, latestAt: valid.uploadedAt }])
+    expect(await withClient(key, (client) => client.listBackups)).toEqual([
+      { name: "notes", snapshots: 1, bytes: 2, latestAt: valid.uploadedAt },
+    ])
   })
 
   test("a key sees only its own backups, stored under its name", async () => {
@@ -654,12 +767,16 @@ describe("ProxyClient backups", () => {
     expect(worker.backupObjects()).toContain(`backups/owner/secret/${snapshot.id}`)
     expect(await withClient(other, (client) => client.listSnapshots("secret"))).toEqual([])
     expect(await withClient(other, (client) => client.listBackups)).toEqual([])
-    expect((await failureOf(other, (client) => client.downloadSnapshot("secret", snapshot.id)))._tag).toBe("SnapshotNotFound")
+    expect((await failureOf(other, (client) => client.downloadSnapshot("secret", snapshot.id)))._tag).toBe(
+      "SnapshotNotFound",
+    )
   })
 
   test("an unknown snapshot is SnapshotNotFound", async () => {
     const key = await createKey(worker, "laptop", ["backups"])
-    expect((await failureOf(key, (client) => client.downloadSnapshot("nothing", "20261218T123501123Z-1a2b3c4d")))._tag).toBe("SnapshotNotFound")
+    expect(
+      (await failureOf(key, (client) => client.downloadSnapshot("nothing", "20261218T123501123Z-1a2b3c4d")))._tag,
+    ).toBe("SnapshotNotFound")
   })
 
   test("a name that isn't one path segment is refused before it reaches the bucket", async () => {
@@ -673,8 +790,8 @@ describe("ProxyClient backups", () => {
         HttpClientRequest.setHeaders({ authorization: `Bearer ${key}`, "x-snapshot-size": "1" }),
         HttpClientRequest.bodyUint8Array(bytesOf("x"), "application/octet-stream"),
         HttpClient.execute,
-        Effect.provide(FetchHttpClient.layer)
-      )
+        Effect.provide(FetchHttpClient.layer),
+      ),
     )
     expect(raw.status).toBe(400)
     expect(worker.backupObjects()).toHaveLength(before)
@@ -684,13 +801,21 @@ describe("ProxyClient backups", () => {
     const key = await createKey(worker, "laptop", ["backups"])
     const longer = clientOf(worker, { key }).pipe(
       Effect.flatMap((client) =>
-        client.backups.upload({ params: { name: "liar" }, headers: { "x-snapshot-size": 1 }, payload: Stream.make(bytesOf("longer")) })
-      )
+        client.backups.upload({
+          params: { name: "liar" },
+          headers: { "x-snapshot-size": 1 },
+          payload: Stream.make(bytesOf("longer")),
+        }),
+      ),
     )
     const shorter = clientOf(worker, { key }).pipe(
       Effect.flatMap((client) =>
-        client.backups.upload({ params: { name: "liar" }, headers: { "x-snapshot-size": 10 }, payload: Stream.make(bytesOf("short")) })
-      )
+        client.backups.upload({
+          params: { name: "liar" },
+          headers: { "x-snapshot-size": 10 },
+          payload: Stream.make(bytesOf("short")),
+        }),
+      ),
     )
     expect(await outcome(longer)).toBe("ProxyError")
     expect(await outcome(shorter)).toBe("ProxyError")
@@ -711,7 +836,13 @@ describe("ProxyClient backups", () => {
     const snapshot = await withClient(key, (client) => client.backup("db", bytesOf("private")))
     await worker.settled()
     expect(Array.map(fakeLake.received, ({ event }) => event)).toEqual([
-      { source: "proxy", type: "backup.uploaded", occurred_at: expect.any(Number), subject: "recorder", data: { name: "db", id: snapshot.id, size: 7 } },
+      {
+        source: "proxy",
+        type: "backup.uploaded",
+        occurred_at: expect.any(Number),
+        subject: "recorder",
+        data: { name: "db", id: snapshot.id, size: 7 },
+      },
     ])
   })
 })
@@ -735,7 +866,9 @@ describe("over the rate limit", () => {
     try {
       const key = await createKey(backupsWorker, "laptop", ["push", "backups"])
       const snapshot = await Effect.runPromise(
-        ProxyClient.use((client) => client.backup("db", new Uint8Array([1]))).pipe(Effect.provide(ProxyClient.layer({ url: backupsWorker.url, apiKey: key })))
+        ProxyClient.use((client) => client.backup("db", new Uint8Array([1]))).pipe(
+          Effect.provide(ProxyClient.layer({ url: backupsWorker.url, apiKey: key })),
+        ),
       )
       expect(snapshot.size).toBe(1)
       expect(await outcome(checkPush(backupsWorker, { key }))).toBe("RateLimited")

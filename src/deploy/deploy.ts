@@ -26,5 +26,5 @@ Deploy.run(
     ],
     build: ["bun", "run", "pack:client"],
   },
-  { version }
+  { version },
 )

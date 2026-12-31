@@ -3,7 +3,16 @@ import { Array, Clock, Context, DateTime, Effect, Option, type Order, pipe, Sche
 import { SecureRandom } from "effect/crypto"
 import { HttpApiBuilder } from "effect/http-api"
 import { LakeClient } from "lake-client"
-import { BackupName, type BackupSummary, EmptySnapshot, ProxyApi, ProxyError, type Snapshot, SnapshotId, SnapshotNotFound } from "../../client/api.ts"
+import {
+  BackupName,
+  type BackupSummary,
+  EmptySnapshot,
+  ProxyApi,
+  ProxyError,
+  type Snapshot,
+  SnapshotId,
+  SnapshotNotFound,
+} from "../../client/api.ts"
 import { Background, logCall, recordInLake } from "./calls.ts"
 
 // An object in the backups bucket; `uploaded` in epoch milliseconds.
@@ -18,7 +27,11 @@ export class BackupBucket extends Context.Service<
   BackupBucket,
   {
     // `size` must be positive and the body's exact length. Returns the stored object, with R2's upload timestamp.
-    readonly put: (key: string, body: Stream.Stream<Uint8Array, ProxyError>, size: number) => Effect.Effect<StoredObject, ProxyError>
+    readonly put: (
+      key: string,
+      body: Stream.Stream<Uint8Array, ProxyError>,
+      size: number,
+    ) => Effect.Effect<StoredObject, ProxyError>
     // Every object under `prefix`, however many pages that takes.
     readonly list: (prefix: string) => Effect.Effect<ReadonlyArray<StoredObject>, ProxyError>
     readonly get: (key: string) => Effect.Effect<Option.Option<Stream.Stream<Uint8Array, ProxyError>>, ProxyError>
@@ -55,7 +68,12 @@ const byNewest: Order.Order<Snapshot> = (a, b) => String.localeCompare(a.id)(b.i
 
 const newestFirst = (snapshots: ReadonlyArray<Snapshot>) => Array.sort(snapshots, byNewest)
 
-const firstSummary = (snapshot: Snapshot): BackupSummary => ({ name: snapshot.name, snapshots: 1, bytes: snapshot.size, latestAt: snapshot.uploadedAt })
+const firstSummary = (snapshot: Snapshot): BackupSummary => ({
+  name: snapshot.name,
+  snapshots: 1,
+  bytes: snapshot.size,
+  latestAt: snapshot.uploadedAt,
+})
 
 const addSnapshot = (summary: BackupSummary, snapshot: Snapshot): BackupSummary => ({
   name: summary.name,
@@ -91,7 +109,11 @@ export const backupsHandlers = HttpApiBuilder.group(ProxyApi, "backups", (handle
     const lake = yield* LakeClient
     const random = yield* SecureRandom.SecureRandom
 
-    const upload = Effect.fnUntraced(function* upload(name: string, size: number, body: Stream.Stream<Uint8Array, ProxyError>) {
+    const upload = Effect.fnUntraced(function* upload(
+      name: string,
+      size: number,
+      body: Stream.Stream<Uint8Array, ProxyError>,
+    ) {
       if (size === 0) {
         return yield* new EmptySnapshot({ name })
       }
@@ -101,7 +123,9 @@ export const backupsHandlers = HttpApiBuilder.group(ProxyApi, "backups", (handle
       const uuid = yield* random.uuidV4()
       const id = snapshotId(now, String.slice(0, 8)(uuid))
       const stored = yield* bucket.put(objectKey(keyName, name, id), body, size)
-      yield* background.run(recordInLake(lake, { type: "backup.uploaded", subject: keyName, data: { name, id, size: stored.size } }))
+      yield* background.run(
+        recordInLake(lake, { type: "backup.uploaded", subject: keyName, data: { name, id, size: stored.size } }),
+      )
       return { name, id, size: stored.size, uploadedAt: stored.uploaded }
     })
 
@@ -127,9 +151,15 @@ export const backupsHandlers = HttpApiBuilder.group(ProxyApi, "backups", (handle
     })
 
     return handlers
-      .handle("upload", ({ params, headers, payload }) => upload(params.name, headers["x-snapshot-size"], Stream.mapError(payload, () => unreadableBody)))
+      .handle("upload", ({ params, headers, payload }) =>
+        upload(
+          params.name,
+          headers["x-snapshot-size"],
+          Stream.mapError(payload, () => unreadableBody),
+        ),
+      )
       .handle("list", () => list)
       .handle("snapshots", ({ params }) => snapshots(params.name))
       .handle("download", ({ params }) => download(params.name, params.id))
-  })
+  }),
 )

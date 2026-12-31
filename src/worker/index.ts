@@ -14,7 +14,7 @@ import { r2BackupBucket } from "./r2.ts"
 // `true` skips the rate limit. Set only under `alchemy dev`.
 const rateLimiterDisabled = Config.String("DISABLE_RATE_LIMITER").pipe(
   Config.map((value) => value === "true"),
-  Config.withDefault(false)
+  Config.withDefault(false),
 )
 
 // The variables only `alchemy dev` sets.
@@ -27,7 +27,9 @@ const devEnv = (isDev: boolean): Record<string, string> => {
 
 // `{ [name]: value }` when the variable is set, else nothing.
 const optionalEnv = (name: string) =>
-  Config.option(Config.String(name)).pipe(Config.map(Option.match({ onNone: () => ({}), onSome: (value) => ({ [name]: value }) })))
+  Config.option(Config.String(name)).pipe(
+    Config.map(Option.match({ onNone: () => ({}), onSome: (value) => ({ [name]: value }) })),
+  )
 
 // The upstreams' secrets and Lake's, from the environment, required under `alchemy dev` too. PUSH_ORIGIN, OPENAI_ORIGIN,
 // CMAIL_ORIGIN and CMAIL_URL are optional: the tests point them at fake upstreams.
@@ -48,7 +50,7 @@ const secretsEnv = Effect.gen(function* secretsEnv() {
 
 // Where the Worker is reached: PROXY_URL, required on deploy; under `alchemy dev`, the dev server.
 const proxyUrlOf = Effect.fn("worker.proxyUrlOf")(function* proxyUrlOf(
-  devPort: number
+  devPort: number,
 ): Effect.fn.Return<string, Config.ConfigError> {
   if (yield* ALCHEMY_DEV) {
     return `http://localhost:${devPort}`
@@ -111,7 +113,10 @@ export default class Worker extends Cloudflare.Worker<Worker>()(
     const db = yield* Cloudflare.D1.QueryDatabase(database)
     const limiter = yield* Cloudflare.RateLimit("API", { namespaceId: 2402, simple: { limit: 30, period: 60 } })
     // Not "Backups": its binding would take the bucket's name, and one of the two would be dropped.
-    const backupsLimiter = yield* Cloudflare.RateLimit("BackupsRateLimit", { namespaceId: 2403, simple: { limit: 60, period: 60 } })
+    const backupsLimiter = yield* Cloudflare.RateLimit("BackupsRateLimit", {
+      namespaceId: 2403,
+      simple: { limit: 60, period: 60 },
+    })
     // Private: no r2.dev domain, no custom domain. Kept when the stack is destroyed, since it holds the only copies.
     const backupsBucket = yield* Cloudflare.R2.Bucket("Backups", { name: "proxy-backups" }).pipe(RemovalPolicy.retain())
     const backups = yield* Cloudflare.R2.ReadWriteBucket(backupsBucket)
@@ -128,10 +133,21 @@ export default class Worker extends Cloudflare.Worker<Worker>()(
       const backupsGuard = backupsRateLimitGuard(rateLimitCheck(backupsLimiterRaw, "backups", isDisabled))
       const bucket = Layer.succeed(BackupBucket, r2BackupBucket(backups, runtime))
       // This request's ctx.waitUntil.
-      const background = Layer.succeed(Background, Background.of({ run: (effect) => executionContext.waitUntil(effect).pipe(Effect.provide(runtime)) }))
-      const handle = yield* HttpRouter.toHttpEffect(routes.pipe(Layer.provide([guard, backupsGuard, background, bucket, sql, HttpServer.layerServices])))
+      const background = Layer.succeed(
+        Background,
+        Background.of({ run: (effect) => executionContext.waitUntil(effect).pipe(Effect.provide(runtime)) }),
+      )
+      const handle = yield* HttpRouter.toHttpEffect(
+        routes.pipe(Layer.provide([guard, backupsGuard, background, bucket, sql, HttpServer.layerServices])),
+      )
       return yield* respondToFailures(handle)
     })
     return { fetch: handleFetch.pipe(Effect.orDie) }
-  }).pipe(Effect.provide([Cloudflare.D1.QueryDatabaseBinding, Cloudflare.Workers.RateLimitBinding, Cloudflare.R2.ReadWriteBucketBinding]))
+  }).pipe(
+    Effect.provide([
+      Cloudflare.D1.QueryDatabaseBinding,
+      Cloudflare.Workers.RateLimitBinding,
+      Cloudflare.R2.ReadWriteBucketBinding,
+    ]),
+  ),
 ) {}

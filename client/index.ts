@@ -2,11 +2,31 @@ import { ApiKeyAuth, Forbidden, Unauthorized } from "api-key-auth"
 import { Config, Context, Effect, Layer, Option, Redacted, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
-import { type BackupSummary, EmptySnapshot, ImageOptions, ProxyApi, ProxyError, RateLimited, type Snapshot, SnapshotNotFound } from "./api.ts"
+import {
+  type BackupSummary,
+  EmptySnapshot,
+  ImageOptions,
+  ProxyApi,
+  ProxyError,
+  RateLimited,
+  type Snapshot,
+  SnapshotNotFound,
+} from "./api.ts"
 import { MAX_SNAPSHOT_BYTES } from "./constants.ts"
 import { builtInUrl } from "./url.ts"
 
-export { type BackupSummary, EmptySnapshot, Forbidden, ImageOptions, MAX_SNAPSHOT_BYTES, ProxyError, RateLimited, type Snapshot, SnapshotNotFound, Unauthorized }
+export {
+  type BackupSummary,
+  EmptySnapshot,
+  Forbidden,
+  ImageOptions,
+  MAX_SNAPSHOT_BYTES,
+  ProxyError,
+  RateLimited,
+  type Snapshot,
+  SnapshotNotFound,
+  Unauthorized,
+}
 
 // What the Worker may refuse a call with, beside the upstream's own failure.
 export type CallError = ProxyError | RateLimited | Unauthorized | Forbidden
@@ -51,7 +71,9 @@ const toProxyError = (error: { readonly message: string }) => new ProxyError({ m
 
 const failWithProxyError = (error: { readonly message: string }) => Effect.fail(toProxyError(error))
 
-const noUrl = new ProxyError({ message: "No proxy URL: this client was built without one; pass `url` or set PROXY_URL" })
+const noUrl = new ProxyError({
+  message: "No proxy URL: this client was built without one; pass `url` or set PROXY_URL",
+})
 
 // `url`, else PROXY_URL, else the built-in URL.
 const resolveUrl = (url: Option.Option<string>) =>
@@ -59,7 +81,7 @@ const resolveUrl = (url: Option.Option<string>) =>
     onNone: () =>
       Config.option(Config.String("PROXY_URL")).pipe(
         Effect.mapBoth({ onSuccess: Option.orElse(() => builtInUrl), onFailure: toProxyError }),
-        Effect.flatMap(Option.match({ onNone: () => Effect.fail(noUrl), onSome: Effect.succeed }))
+        Effect.flatMap(Option.match({ onNone: () => Effect.fail(noUrl), onSome: Effect.succeed })),
       ),
     onSome: Effect.succeed,
   })
@@ -95,37 +117,52 @@ export const make = Effect.fnUntraced(function* make(options: ProxyClientOptions
   const client = yield* HttpApiClient.make(ProxyApi, { baseUrl }).pipe(Effect.provide(ApiKeyAuth.layerClient(apiKey)))
 
   const notify = (message: string, notifyOptions: NotifyOptions = {}) =>
-    client.push.notify({ payload: notifyPayload(message, notifyOptions) }).pipe(
-      Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
-      Effect.withSpan("ProxyClient.notify")
-    )
+    client.push
+      .notify({ payload: notifyPayload(message, notifyOptions) })
+      .pipe(
+        Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
+        Effect.withSpan("ProxyClient.notify"),
+      )
 
   const generateImage = (prompt: string, imageOptions: ImageOptions = {}) =>
-    client.images.generate({ payload: { prompt, options: imageOptions } }).pipe(
-      Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
-      Effect.withSpan("ProxyClient.generateImage")
-    )
+    client.images
+      .generate({ payload: { prompt, options: imageOptions } })
+      .pipe(
+        Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
+        Effect.withSpan("ProxyClient.generateImage"),
+      )
 
   const backup = (name: string, bytes: Uint8Array) =>
-    client.backups.upload({ params: { name }, headers: { "x-snapshot-size": bytes.byteLength }, payload: Stream.make(bytes) }).pipe(
-      Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
-      Effect.withSpan("ProxyClient.backup")
-    )
+    client.backups
+      .upload({ params: { name }, headers: { "x-snapshot-size": bytes.byteLength }, payload: Stream.make(bytes) })
+      .pipe(
+        Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
+        Effect.withSpan("ProxyClient.backup"),
+      )
 
-  const listBackups = client.backups.list().pipe(Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }), Effect.withSpan("ProxyClient.listBackups"))
+  const listBackups = client.backups
+    .list()
+    .pipe(
+      Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
+      Effect.withSpan("ProxyClient.listBackups"),
+    )
 
   const listSnapshots = (name: string) =>
-    client.backups.snapshots({ params: { name } }).pipe(
-      Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
-      Effect.withSpan("ProxyClient.listSnapshots")
-    )
+    client.backups
+      .snapshots({ params: { name } })
+      .pipe(
+        Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
+        Effect.withSpan("ProxyClient.listSnapshots"),
+      )
 
   const downloadSnapshot = (name: string, id: string) =>
-    client.backups.download({ params: { name, id } }).pipe(
-      Effect.flatMap(Stream.mkUint8Array),
-      Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
-      Effect.withSpan("ProxyClient.downloadSnapshot")
-    )
+    client.backups
+      .download({ params: { name, id } })
+      .pipe(
+        Effect.flatMap(Stream.mkUint8Array),
+        Effect.catchTags({ HttpClientError: failWithProxyError, SchemaError: failWithProxyError }),
+        Effect.withSpan("ProxyClient.downloadSnapshot"),
+      )
 
   return ProxyClient.of({ notify, generateImage, backup, listBackups, listSnapshots, downloadSnapshot })
 })

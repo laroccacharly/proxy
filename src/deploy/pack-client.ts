@@ -3,7 +3,17 @@
 // PROXY_URL comes from the environment only, which `bun run deploy` sets to the URL it deploys to, so the two never differ.
 
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { type Cause, Duration, Effect, FileSystem, Path, type PlatformError, Redacted, Schema, type Scope } from "effect"
+import {
+  type Cause,
+  Duration,
+  Effect,
+  FileSystem,
+  Path,
+  type PlatformError,
+  Redacted,
+  Schema,
+  type Scope,
+} from "effect"
 import { ChildProcess, type ChildProcessSpawner } from "effect/process"
 import * as Credentials from "effect-lib/credentials"
 import clientPackage from "../../client/package.json" with { type: "json" }
@@ -24,7 +34,7 @@ export const builtInUrl: Option.Option<string> = Option.some(${encodedUrl})
 `
 
 const stageClient = Effect.fn("packClient.stageClient")(function* stageClient(
-  url: string
+  url: string,
 ): Effect.fn.Return<string, StageError, StageServices> {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -46,7 +56,7 @@ const stageClient = Effect.fn("packClient.stageClient")(function* stageClient(
 // `destination`, which it replaces.
 export const packClient = Effect.fn("packClient.packClient")(function* packClient(
   url: string,
-  destination: string
+  destination: string,
 ): Effect.fn.Return<
   void,
   StageError | PackFailed | Cause.TimeoutError,

@@ -20,13 +20,19 @@ test("the tarball holds the client, its api, the root version and the deployed U
       yield* packClient("https://proxy.example.com", destination)
       const files = yield* fs.readDirectory(destination)
       return { entries: files, tarball: path.join(destination, `proxy-client-${version}.tgz`) }
-    })
+    }),
   )
   expect(entries).toEqual([`proxy-client-${version}.tgz`])
 
   const listed = await Bun.$`tar tzf ${tarball}`.text()
   const files = pipe(listed, String.trim, String.split("\n"), Array.sort(Order.String))
-  expect(files).toEqual(["package/api.ts", "package/constants.ts", "package/index.ts", "package/package.json", "package/url.ts"])
+  expect(files).toEqual([
+    "package/api.ts",
+    "package/constants.ts",
+    "package/index.ts",
+    "package/package.json",
+    "package/url.ts",
+  ])
   expect(await Bun.$`tar xzOf ${tarball} package/package.json`.json()).toMatchObject({ name: "proxy-client", version })
   expect(await Bun.$`tar xzOf ${tarball} package/url.ts`.text()).toContain(`Option.some("https://proxy.example.com")`)
 })
@@ -40,12 +46,14 @@ test("the client imports only effect, api-key-auth and its own files", async () 
       return yield* Effect.forEach(
         ["api.ts", "constants.ts", "index.ts", "url.ts"],
         (file) => fs.readFileString(path.join(clientDir, file)),
-        { concurrency: "unbounded" }
+        { concurrency: "unbounded" },
       )
-    })
+    }),
   )
   const imported = Array.flatMap(sources, (source) =>
-    Array.map([...String.matchAll(/from "([^"]+)"/gu)(source)], (match) => match[1])
+    Array.map([...String.matchAll(/from "([^"]+)"/gu)(source)], (match) => match[1]),
   )
-  expect(Array.filter(imported, (specifier) => !/^(?:effect(?:\/.*)?|api-key-auth|\.\/[\w-]+\.ts)$/u.test(specifier ?? ""))).toEqual([])
+  expect(
+    Array.filter(imported, (specifier) => !/^(?:effect(?:\/.*)?|api-key-auth|\.\/[\w-]+\.ts)$/u.test(specifier ?? "")),
+  ).toEqual([])
 })
